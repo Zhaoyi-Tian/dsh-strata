@@ -27,11 +27,11 @@ export const Config = z.object({
   full: z.object({ stopAtTokens: limit() }).default({}),
   // Shared by every memory mode: context = system + <memory> view + recent raw items + this step's input.
   memory: z.object({
-    recentTokens: integer(1).default(8192),
+    recentTokens: integer(1).default(6144),
     // Evict down to this once recentTokens is exceeded; null is half of recentTokens.
     evictToTokens: z.union([integer(0), z.const(null)]),
-    viewTokens: integer(0).default(4096),
-    liveTokens: integer(0).default(1024),
+    viewTokens: integer(0).default(1536),
+    liveTokens: integer(0).default(512),
     topK: integer(1).default(8),
     maxOutputTokens: limit(),
   }).default({}),

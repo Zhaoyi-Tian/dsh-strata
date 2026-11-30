@@ -104,10 +104,10 @@ summary:
 full:
   stopAtTokens: null
 memory:                  # window 等记忆模式共用
-  recentTokens: 8192     # 最近原文的预算，超出后从最旧的条目开始移出
+  recentTokens: 6144     # 最近原文的预算，超出后从最旧的条目开始移出
   evictToTokens: null    # 每次移出到这个量为止；null 为 recentTokens 的一半，须小于 recentTokens
-  viewTokens: 4096       # <memory> 视图上限
-  liveTokens: 1024       # 每步刷新、放在请求末尾的 <memory-live> 上限（方法提供 live 时）
+  viewTokens: 1536       # <memory> 视图上限
+  liveTokens: 512        # 每步刷新、放在请求末尾的 <memory-live> 上限（方法提供 live 时）
   topK: 8                # 检索类方法每次取回的条数
   maxOutputTokens: null  # 记忆写入调用的输出上限；null 继承宿主输出预算
 ```

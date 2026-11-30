@@ -14,7 +14,7 @@ import { agentRequests, balanced, dumps, FILLER, game, harness, routed, send, se
 describe('memory config and registry', () => {
   it('adds the memory modes with shared and per-mode defaults', () => {
     for (const mode of MODES) expect(Config({ mode }).mode).toBe(mode)
-    expect(settings({}).memory).toEqual({ recentTokens: 8192, evictToTokens: 4096, viewTokens: 4096, liveTokens: 1024, topK: 8, maxOutputTokens: null })
+    expect(settings({}).memory).toEqual({ recentTokens: 6144, evictToTokens: 3072, viewTokens: 1536, liveTokens: 512, topK: 8, maxOutputTokens: null })
     expect(settings({ memory: { recentTokens: 1001 } }).memory.evictToTokens).toBe(500)
     expect(settings({ memory: { recentTokens: 1000, evictToTokens: 0 } }).memory.evictToTokens).toBe(0)
     expect(() => settings({ memory: { recentTokens: 1000, evictToTokens: 1000 } })).toThrow('evictToTokens < recentTokens')
