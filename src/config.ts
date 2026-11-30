@@ -44,7 +44,16 @@ export const Config = z.object({
   rag: z.object({}).default({}),
   mem0: z.object({}).default({}),
   zep: z.object({}).default({}),
-  memgpt: z.object({}).default({}),
+  // MemGPT / Letta. Eviction goes down to memory.evictToTokens (half by default, the paper's 50%).
+  memgpt: z.object({
+    // Per core block (self, world); both blocks are shown in the live channel and must fit memory.liveTokens.
+    coreCharLimit: integer(1).default(800),
+    // Memory-pressure alert once the recent window passes this fraction of memory.recentTokens (paper 0.7).
+    warnFrac: z.number().min(0).max(1).default(0.7),
+    archivalPageSize: integer(1).default(5),
+    recursiveSummary: z.boolean().default(true),
+    summaryCharLimit: integer(1).default(200),
+  }).default({}),
   genagent: z.object({}).default({}),
   amem: z.object({}).default({}),
   hipporag: z.object({}).default({}),
