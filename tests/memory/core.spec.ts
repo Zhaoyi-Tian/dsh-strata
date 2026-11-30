@@ -24,7 +24,7 @@ describe('memory config and registry', () => {
     expect(Object.keys(REGISTRY).sort()).toEqual([...MODES].sort())
   })
 
-  it.each(['mask', 'rag', 'mem0', 'zep', 'memgpt', 'genagent', 'amem', 'hipporag', 'cogmem'] as const)(
+  it.each(['mask', 'rag', 'memgpt', 'genagent', 'hipporag', 'cogmem'] as const)(
     'reports %s as not implemented yet', async mode => {
       const { ctx } = await harness([], { mode: 'full' })
       try {

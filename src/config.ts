@@ -39,11 +39,34 @@ export const Config = z.object({
   window: z.object({}).default({}),
   mask: z.object({}).default({}),
   rag: z.object({}).default({}),
-  mem0: z.object({}).default({}),
-  zep: z.object({}).default({}),
+  // Mem0 (docs/mechanisms.md §4): m preceding items as context, s similar memories per fact (paper 10; v1 code 5).
+  mem0: z.object({
+    contextItems: integer(0).default(10),
+    similar: integer(1).default(10),
+    maxCandidates: integer(1).default(30),
+    topK: integer(1).default(10),
+    maxChars: integer(1).default(200),
+  }).default({}),
+  // Zep / Graphiti (§5). invalidateSameDay: also expire an older edge contradicted on the same game day
+  // (graphiti compares timestamps strictly; days are coarser, so ties are common).
+  zep: z.object({
+    prevEpisodes: integer(0).default(4),
+    knownEntities: integer(0).default(30),
+    invalidationCandidates: integer(0).default(10),
+    topK: integer(1).default(12),
+    maxInvalid: integer(0).default(4),
+    neighborBoost: z.number().min(0).default(0.5),
+    invalidateSameDay: z.boolean().default(false),
+  }).default({}),
   memgpt: z.object({}).default({}),
   genagent: z.object({}).default({}),
-  amem: z.object({}).default({}),
+  // A-MEM (§8): k neighbours for link + evolution, top-k retrieval plus one-hop link expansion.
+  amem: z.object({
+    neighborsK: integer(1).default(5),
+    topK: integer(1).default(10),
+    linkExpand: integer(0).default(5),
+    maxTagsPerNote: integer(1).default(6),
+  }).default({}),
   hipporag: z.object({}).default({}),
   cogmem: z.object({ ablate: z.object({}).default({}) }).default({}),
   prompts: z.object({
