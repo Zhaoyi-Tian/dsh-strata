@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ResolvedConfig } from '../config.js'
 import { registerMemoryMode, type MemoryMethod } from './core.js'
-import { isObject, jsonCall, lastChars, strings, toEntries } from './episodes.js'
+import { isObject, jsonCall, queryTail, strings, toSteps } from './items.js'
 import { Bm25Index } from './retrieve.js'
 
 export interface AmemNote {
@@ -103,21 +103,21 @@ export function amemMethod(config: ResolvedConfig): MemoryMethod<AmemState> {
     init: () => ({ notes: [], nextId: 0, day: null, last: null }),
 
     async write(io, state, evicted) {
-      const { entries, day } = toEntries(evicted, state.day)
-      if (entries.length === 0) return { ...state, day }
+      const { steps, day } = toSteps(evicted, state.day)
+      if (steps.length === 0) return { ...state, day }
       const last: AmemWrite = { seqs: [evicted[0]!.seq, evicted.at(-1)!.seq], added: [], links: [], evolved: [], calls: 0 }
       const errors: string[] = []
 
       // (1) Batched Ps1. On failure notes keep empty metadata, like analyze_content's fallback.
-      const analysed = await jsonCall(io, { prompt: analyzePrompt(entries.map(entry => entry.body)), tag: 'analyze' }, analyses)
-      if ('error' in analysed) errors.push(analysed.error)
-      const meta = 'value' in analysed ? analysed.value : []
+      const analysed = await jsonCall(io, { prompt: analyzePrompt(steps.map(step => step.body)), tag: 'analyze' }, analyses)
+      if (!analysed.ok) errors.push(analysed.error)
+      const meta = analysed.ok ? analysed.value : []
 
       const notes = new Map(state.notes.map(note => [note.id, note]))
       let nextId = state.nextId
-      for (const [i, entry] of entries.entries()) {
+      for (const [i, step] of steps.entries()) {
         const analysis = meta[i] ?? { keywords: [], context: '', tags: [] }
-        let note: AmemNote = { id: `n${nextId++}`, seq: entry.seq, day: entry.day, content: entry.body,
+        let note: AmemNote = { id: `n${nextId++}`, seq: step.seq, day: step.day, content: step.body,
           keywords: analysis.keywords, context: analysis.context, tags: capTags(analysis.tags), links: [], history: [] }
         // (2) k neighbours by BM25 over content + keywords + tags + context, then one link + evolution call.
         const index = Bm25Index.from([...notes.values()].map(old => [old.id, noteText(old)] as const))
@@ -125,7 +125,7 @@ export function amemMethod(config: ResolvedConfig): MemoryMethod<AmemState> {
         if (neighbours.length > 0) {
           last.calls += 1
           const reply = await jsonCall(io, { prompt: evolutionPrompt(note, neighbours), tag: 'evolve' }, decision)
-          if ('error' in reply) errors.push(`${note.id} ${reply.error}`)
+          if (!reply.ok) errors.push(`${note.id} ${reply.error}`)
           else if (truthy(reply.value.should_evolve)) {
             const actions = strings(reply.value.actions)
             // (3) strengthen: bidirectional links to known notes, and the new note's tags replaced.
@@ -150,7 +150,7 @@ export function amemMethod(config: ResolvedConfig): MemoryMethod<AmemState> {
                 const tags = capTags(strings(tagLists[j]))
                 if (context === old.context && JSON.stringify(tags) === JSON.stringify(old.tags)) continue
                 notes.set(old.id, { ...old, context, tags,
-                  history: [...old.history, { seq: entry.seq, context: old.context, tags: old.tags }].slice(-HISTORY) })
+                  history: [...old.history, { seq: step.seq, context: old.context, tags: old.tags }].slice(-HISTORY) })
                 if (!last.evolved.includes(old.id)) last.evolved.push(old.id)
               }
             }
@@ -166,7 +166,7 @@ export function amemMethod(config: ResolvedConfig): MemoryMethod<AmemState> {
     render(_io, state, query) {
       const notes = new Map(state.notes.map(note => [note.id, note]))
       const hits = Bm25Index.from(state.notes.map(note => [note.id, noteText(note)] as const))
-        .search(lastChars(query), options.topK).map(hit => notes.get(hit.id)!)
+        .search(queryTail(query), options.topK).map(hit => notes.get(hit.id)!)
       // One-hop expansion along links, in hit order, up to linkExpand extra notes.
       const shown = new Set(hits.map(note => note.id))
       const linked: AmemNote[] = []

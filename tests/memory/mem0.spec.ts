@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { mem0Method, type Mem0State } from '../../src/memory/mem0.ts'
-import { RETRY_SUFFIX, toEntries, entryText } from '../../src/memory/episodes.ts'
+import { RETRY_SUFFIX, stepText, toSteps } from '../../src/memory/items.ts'
 import { textTokens } from '../../src/tokens.ts'
 import { agentRequests, balanced, dumps, game, routed, send, settings, steps, text, textResponse, views } from './harness.ts'
 import { fakeIo, json, step, type Call } from './fake-io.ts'
@@ -20,22 +20,22 @@ function listed(call: Call): Map<string, string> {
   return new Map(match === null ? [] : (JSON.parse(match[1]!) as { id: string; text: string }[]).map(item => [item.text, item.id]))
 }
 
-describe('shared entry rendering', () => {
+describe('shared step rendering (§0.1)', () => {
   it('pairs calls with results, carries the day and skips observations', () => {
-    const { entries, day } = toEntries([
+    const { steps, day } = toSteps([
       ...step(5, '去 柳溪', '你走到柳溪。', '第2天 清晨'),
       ...step(7, '找 樵夫', '他短秤。'),
       { seq: 9 as never, role: 'assistant', text: '想一想' },
       ...step(10, '留下', '第3天到了。'),
     ], null)
-    expect(entries.map(entryText)).toEqual([
+    expect(steps.map(stepText)).toEqual([
       '#5 [第2天] 动作：去 柳溪 → 结果：你走到柳溪。',
       '#7 [第2天] 动作：找 樵夫 → 结果：他短秤。',
       '#9 [第2天] 助手：想一想',
-      '#10 [第3天] 动作：留下 → 结果：第3天到了。',
+      '#10 [第2天] 动作：留下 → 结果：第3天到了。',
     ])
     expect(day).toBe(3)
-    expect(toEntries(step(1, 'x', 'y'), null).entries[0]!.day).toBeNull()
+    expect(toSteps(step(1, 'x', 'y'), null).steps[0]!.day).toBeNull()
   })
 })
 

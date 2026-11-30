@@ -7,7 +7,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ResolvedConfig } from '../config.js'
 import { registerMemoryMode, type MemoryIO, type MemoryMethod } from './core.js'
-import { askJson, EXAMPLE_ITEMS, fitByScore, noteError, passageText, queryTail, toPassages, type WriteErrors } from './passages.js'
+import { EXAMPLE_ITEMS, fitByScore, jsonCall, noteError, queryTail, record, stepText, strings, toSteps, type WriteErrors } from './items.js'
 import { Bm25Index, tokenize } from './retrieve.js'
 
 export type Triple = [string, string, string]
@@ -44,7 +44,7 @@ export const OPENIE_SYSTEM = [
   '要求：每个三元组至少包含一个、最好包含两个本段的命名实体；代词要还原成具体名字。',
   '',
   '示例输入：',
-  `把下面每个段落转换成 JSON（实体列表 + 三元组列表）：\n${EXAMPLE_ITEMS[1]}`,
+  `把下面每个段落转换成 JSON（实体列表 + 三元组列表）：\n${EXAMPLE_ITEMS.split('\n')[1]}`,
   '示例输出：',
   '{"passages":[{"id":43,"named_entities":["樵夫","铁","第2天"],"triples":[["樵夫","卖","铁"],["樵夫","被发现","短秤"],["樵夫","短秤于","第2天"]]}]}',
 ].join('\n')
@@ -157,7 +157,7 @@ export function rankPassages(state: HpState, query: string, config: HpConfig): {
     ...state.synonyms,
   ]
   if (withPassages) {
-    const hits = Bm25Index.from(state.passages.map((p, i) => [String(i), passageText(p)] as const)).search(query, state.passages.length)
+    const hits = Bm25Index.from(state.passages.map((p, i) => [String(i), stepText(p)] as const)).search(query, state.passages.length)
     const top = hits[0]?.score ?? 0, low = hits.at(-1)?.score ?? 0
     for (const { id, score } of hits) {
       reset[n + Number(id)] = config.passageNodeWeight * (top === low ? 1 : (score - low) / (top - low))
@@ -177,12 +177,10 @@ export function renderHipporag(io: Pick<MemoryIO, 'tokens' | 'config'>, state: H
   const top = rankPassages(state, queryTail(query, config.queryChars), config).slice(0, config.topK)
     .sort((x, y) => x.index - y.index)
   const render = (kept: readonly { index: number }[]) =>
-    kept.length === 0 ? '' : [HIPPO_HEADER, ...kept.map(({ index }) => passageText(state.passages[index]!))].join('\n')
+    kept.length === 0 ? '' : [HIPPO_HEADER, ...kept.map(({ index }) => stepText(state.passages[index]!))].join('\n')
   return render(fitByScore(top, hit => hit.score, render, text => io.tokens(text) <= io.config.memory.viewTokens))
 }
 
-const record = (value: unknown) => typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
-const strings = (value: unknown) => Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : []
 
 type Extraction = Map<number, { entities: string[]; triples: Triple[] }>
 
@@ -265,15 +263,15 @@ export function hipporagMethod(config: ResolvedConfig): MemoryMethod<HpState> {
     init: () => ({ passages: [], nodes: [], relations: {}, synonyms: [], day: null, queryEntities: null,
       lastWrite: { passages: [], triples: [], newNodes: [] }, writeErrors: 0, lastWriteError: null }),
     async write(io, state, evicted, query) {
-      const { passages, day } = toPassages(evicted, state.day)
+      const { steps: passages, day } = toSteps(evicted, state.day)
       let s: HpState = { ...state, day, lastWrite: { passages: [], triples: [], newNodes: [] } }
       if (passages.length > 0) {
-        const found = await askJson(io, { system: OPENIE_SYSTEM, prompt: openiePrompt(passages.map(passageText)), tag: 'openie' },
+        const found = await jsonCall(io, { system: OPENIE_SYSTEM, prompt: openiePrompt(passages.map(stepText)), tag: 'openie' },
           acceptOpenie(new Set(passages.map(p => p.seq))))
         s = found.ok ? addExtractions(s, passages, found.value, hp.synonymTau) : noteError(s, found.error)
       }
       if (hp.queryNer === 'llm') {
-        const ner = await askJson(io, { system: QUERY_NER_SYSTEM, prompt: queryNerPrompt(queryTail(query, hp.queryChars)), tag: 'query-ner' },
+        const ner = await jsonCall(io, { system: QUERY_NER_SYSTEM, prompt: queryNerPrompt(queryTail(query, hp.queryChars)), tag: 'query-ner' },
           value => Array.isArray(record(value).named_entities) ? strings(record(value).named_entities) : undefined)
         s = ner.ok ? { ...s, queryEntities: ner.value } : { ...noteError(s, ner.error), queryEntities: null }
       }

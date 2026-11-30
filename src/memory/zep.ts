@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ResolvedConfig } from '../config.js'
 import { registerMemoryMode, type MemoryMethod } from './core.js'
-import { dayValue, domainHint, entryText, isObject, jsonCall, lastChars, toEntries, WHAT_TO_REMEMBER } from './episodes.js'
+import { dayValue, domainHint, isObject, jsonCall, queryTail, stepText, toSteps, WHAT_TO_REMEMBER } from './items.js'
 import { Bm25Index } from './retrieve.js'
 
 export interface ZepEntity { name: string; type: string }
@@ -209,11 +209,11 @@ export function zepMethod(config: ResolvedConfig): MemoryMethod<ZepState> {
     init: () => ({ entities: [], edges: [], episodes: [], recent: [], nextEdge: 0, day: null, last: null }),
 
     async write(io, state, evicted) {
-      const { entries, day: carried } = toEntries(evicted, state.day)
-      if (entries.length === 0) return { ...state, day: carried }
+      const { steps, day: carried } = toSteps(evicted, state.day)
+      if (steps.length === 0) return { ...state, day: carried }
       const now = evicted.at(-1)!.seq
-      const day = entries.at(-1)!.day
-      const text = entries.map(entryText).join('\n')
+      const day = steps.at(-1)!.day
+      const text = steps.map(stepText).join('\n')
       const episode: ZepEpisode = { id: state.episodes.length, seqs: [evicted[0]!.seq, now], day }
       const last: ZepWrite = { episode: episode.id, entities: 0, added: [], duplicates: [], invalidated: [] }
       const base = {
@@ -229,7 +229,7 @@ export function zepMethod(config: ResolvedConfig): MemoryMethod<ZepState> {
         prompt: extractPrompt(state.recent, text, known, day, domainHint(io.session)),
         tag: 'extract',
       }, extracted)
-      if ('error' in reply) return { ...state, ...base, last: { ...last, writeError: reply.error } }
+      if (!reply.ok) return { ...state, ...base, last: { ...last, writeError: reply.error } }
 
       // (c) Exact entity resolution; endpoints the model did not list become untyped entities.
       const entities = new Map(state.entities.map(entity => [entity.name, entity]))
@@ -277,7 +277,7 @@ export function zepMethod(config: ResolvedConfig): MemoryMethod<ZepState> {
           tag: 'resolve',
         }, judgements)
         // On failure every new edge is kept unresolved: nothing deduped, nothing invalidated.
-        if ('error' in judged) writeError = judged.error
+        if (!judged.ok) writeError = judged.error
         else results = new Map(judged.value.filter(result => asked[result.new] !== undefined).map(result => [asked[result.new]!, result]))
       }
 
@@ -310,7 +310,7 @@ export function zepMethod(config: ResolvedConfig): MemoryMethod<ZepState> {
 
     render(_io, state, query) {
       if (state.edges.length === 0) return ''
-      const q = lastChars(query)
+      const q = queryTail(query)
       const hits = Bm25Index.from(state.edges.map(edge => [edge.id, edgeText(edge)] as const)).search(q, state.edges.length)
       // Min-max normalised BM25, plus neighborBoost for edges touching an entity named in the query.
       const max = hits[0]?.score ?? 0

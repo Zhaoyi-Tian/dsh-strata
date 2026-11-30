@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
-import { renderItems } from '../../src/memory/cogmem.ts'
+import { stepText, toSteps } from '../../src/memory/items.ts'
 import { beliefOf, beliefText, cardText, historyOf, initState, periodOf, writeFact, type CogState, type FactInput, type Show } from '../../src/memory/cogmem/table.ts'
 import { MEMORY_PURPOSE } from '../../src/memory/llm.ts'
 import { agentRequests, dumps, game, routed, send, steps, text, textResponse, toolCallResponse, views } from './harness.ts'
@@ -95,17 +95,16 @@ describe('cogmem table (M3) and belief (M5)', () => {
 
   it('renders evicted items as #seq [第d天] 动作 → 结果 with a running day', () => {
     const s = (n: number) => SessionSeq(n)
-    const { text: rendered, day } = renderItems([
+    const { steps, day } = toSteps([
       { seq: s(3), role: 'user', text: '今天是第2天', source: 'runtime-context' },
       { seq: s(4), role: 'assistant', text: 'work({"i":0})' },
       { seq: s(5), role: 'tool', text: '买到铁', tool: 'work' },
       { seq: s(6), role: 'assistant', text: 'work({"i":1})' },
       { seq: s(7), role: 'tool', text: '第3天，\n天亮了', tool: 'work' },
     ], 1, /第\s*(\d+)\s*天/)
-    expect(rendered).toBe([
-      '#3 [第2天] 画面：今天是第2天',
+    expect(steps.map(stepText).join('\n')).toBe([
       '#4 [第2天] 动作：work({"i":0}) → 结果：买到铁',
-      '#6 [第3天] 动作：work({"i":1}) → 结果：第3天， 天亮了',
+      '#6 [第2天] 动作：work({"i":1}) → 结果：第3天， 天亮了',
     ].join('\n'))
     expect(day).toBe(3)
   })
@@ -170,7 +169,7 @@ describe('cogmem in AgentLoop', () => {
       const system = text(memory[0]!.messages[0]!)
       expect(system).toContain('GAME RULES')
       expect(system).toContain('只写原文直接给出的信息')
-      expect(text(memory[0]!.messages[1]!)).toMatch(/^#\d+ \[第5天\] 消息：第5天 开始/)
+      expect(text(memory[0]!.messages[1]!)).toMatch(/^#\d+ 用户：第5天 开始\n#\d+ \[第5天\] /)
       expect(text(memory[0]!.messages[1]!)).toMatch(/动作：work\(\{"i":0\}\) → 结果：RESULT-0/)
       expect(text(memory[1]!.messages[1]!)).toContain('上次输出不是合法 JSON')
       const records = dumps(agent.session)
@@ -179,7 +178,7 @@ describe('cogmem in AgentLoop', () => {
       expect(first).toMatchObject({ writeError: null, table: { entities: 2, versions: 1 } })
       expect(first.changed).toEqual([expect.stringMatching(/^村子\.消息=NEEDLE@5\(observed,consolidate\)$/)])
       expect(first.parents).toEqual(['村子<远处'])
-      expect(evictions[1]!.state).toMatchObject({ writeError: expect.stringContaining('no JSON facts'), changed: [] })
+      expect(evictions[1]!.state).toMatchObject({ writeError: expect.stringContaining('consolidate: unparseable output'), changed: [] })
       // The tool results mention 村子, so its card shows in the next view with its parent.
       expect(evictions[0]!.view).toContain('村子（属 远处）：消息=NEEDLE（第5天 observed')
       const later = agentRequests(adapter.requests).at(-1)!

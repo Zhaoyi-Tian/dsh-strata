@@ -6,8 +6,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ResolvedConfig } from '../config.js'
 import { registerMemoryMode, type MemoryIO, type MemoryMethod } from './core.js'
-import { askJson, domainHint, fitByScore, noteError, passageText, queryTail, todayOf, toPassages,
-  type WriteErrors } from './passages.js'
+import { domainHint, fitByScore, jsonCall, noteError, queryTail, record, stepText, todayOf, toSteps,
+  type WriteErrors } from './items.js'
 import { Bm25Index } from './retrieve.js'
 
 export interface GaNode {
@@ -61,7 +61,6 @@ export const insightsPrompt = (statements: readonly string[], n: number) =>
   `${statements.map((statement, i) => `${i + 1}. ${statement}`).join('\n')}\n`
   + `从上面的陈述中，你能推出哪 ${n} 条高层结论？每条注明依据的陈述编号。只输出 JSON：{"insights":[{"text":"…","evidence":[1,5,3]}]}`
 
-const record = (value: unknown) => typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
 
 function acceptScores(n: number) {
   return (value: unknown) => {
@@ -75,7 +74,7 @@ function acceptScores(n: number) {
 /** Statement text of a node as the model sees it in prompts. */
 export function statement(node: GaNode): string {
   return node.kind === 'observation'
-    ? passageText({ seq: node.seq ?? node.id, day: node.day, body: node.text })
+    ? stepText({ seq: node.seq ?? node.id, day: node.day, body: node.text })
     : `想法${node.day === null ? '' : `（第${node.day}天）`}：${node.text}`
 }
 
@@ -153,7 +152,7 @@ async function reflect(io: MemoryIO, state: GaState, config: GaConfig): Promise<
   let s = state
   const done = (next: GaState, thoughts: number[]): GaState =>
     ({ ...next, importanceSum: 0, lastReflectId: next.nextId - 1, lastWrite: { ...next.lastWrite, thoughts, reflected: true } })
-  const asked = await askJson(io, { prompt: questionsPrompt(recent.map(statement), config.questions), tag: 'reflect-questions' },
+  const asked = await jsonCall(io, { prompt: questionsPrompt(recent.map(statement), config.questions), tag: 'reflect-questions' },
     value => {
       const questions = record(value).questions
       return Array.isArray(questions) && questions.some(q => typeof q === 'string' && q.trim() !== '')
@@ -166,7 +165,7 @@ async function reflect(io: MemoryIO, state: GaState, config: GaConfig): Promise<
     if (hits.length === 0) continue
     s = touch(s, hits.map(hit => hit.id), today)
     const byId = new Map(s.nodes.map(node => [node.id, node]))
-    const found = await askJson(io, { prompt: insightsPrompt(hits.map(hit => statement(byId.get(hit.id)!)), config.insightsPerQuestion),
+    const found = await jsonCall(io, { prompt: insightsPrompt(hits.map(hit => statement(byId.get(hit.id)!)), config.insightsPerQuestion),
       tag: 'reflect-insights' }, value => {
       const list = record(value).insights
       if (!Array.isArray(list)) return undefined
@@ -183,7 +182,7 @@ async function reflect(io: MemoryIO, state: GaState, config: GaConfig): Promise<
     else s = noteError(s, found.error)
   }
   if (insights.length === 0) return done(s, [])
-  const scored = await askJson(io, { prompt: importancePrompt(domainHint(io), insights.map(insight => `想法：${insight.text}`)),
+  const scored = await jsonCall(io, { prompt: importancePrompt(domainHint(io.session), insights.map(insight => `想法：${insight.text}`)),
     tag: 'importance-thought' }, acceptScores(insights.length))
   if (!scored.ok) return done(noteError(s, scored.error), [])
   const thoughts = insights.map((insight, i): GaNode => ({
@@ -200,17 +199,17 @@ export function genagentMethod(config: ResolvedConfig): MemoryMethod<GaState> {
     init: () => ({ nodes: [], nextId: 0, tick: 0, day: null, importanceSum: 0, lastReflectId: -1, view: [],
       lastWrite: { added: [], thoughts: [], reflected: false }, writeErrors: 0, lastWriteError: null }),
     async write(io, state, evicted, query) {
-      const { passages, day } = toPassages(evicted, state.day)
+      const { steps, day } = toSteps(evicted, state.day)
       let s: GaState = { ...state, day, lastWrite: { added: [], thoughts: [], reflected: false } }
-      if (passages.length > 0) {
-        const scored = await askJson(io, { prompt: importancePrompt(domainHint(io), passages.map(passageText)), tag: 'importance' },
-          acceptScores(passages.length))
+      if (steps.length > 0) {
+        const scored = await jsonCall(io, { prompt: importancePrompt(domainHint(io.session), steps.map(stepText)), tag: 'importance' },
+          acceptScores(steps.length))
         if (!scored.ok) s = noteError(s, scored.error)
         else {
-          const nodes = passages.map((passage, i): GaNode => ({
-            id: s.nextId + i, kind: 'observation', seq: passage.seq, day: passage.day, text: passage.body,
+          const nodes = steps.map((step, i): GaNode => ({
+            id: s.nextId + i, kind: 'observation', seq: step.seq, day: step.day, text: step.body,
             importance: scored.value[i]!, createdTick: s.tick + i + 1, lastAccessTick: s.tick + i + 1,
-            lastAccessDay: passage.day, evidence: [],
+            lastAccessDay: step.day, evidence: [],
           }))
           s = { ...s, nodes: [...s.nodes, ...nodes], nextId: s.nextId + nodes.length, tick: s.tick + nodes.length,
             importanceSum: s.importanceSum + scored.value.reduce((sum, score) => sum + score, 0),

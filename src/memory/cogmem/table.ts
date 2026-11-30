@@ -250,14 +250,3 @@ export function tableLines(state: CogState): string[] {
 }
 
 export const versionLine = (v: Version) => `${v.entity}.${v.attr}=${v.value}@${v.day ?? '?'}(${v.source ?? '-'},${v.by})`
-
-/** Last match of the day pattern in a text. */
-export function lastDay(pattern: RegExp, text: string): number | null {
-  const global = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g')
-  let day: number | null = null
-  for (const match of text.matchAll(global)) {
-    const n = Number(match[1])
-    if (Number.isFinite(n)) day = n
-  }
-  return day
-}

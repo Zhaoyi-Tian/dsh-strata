@@ -147,7 +147,7 @@ describe('genagent mode', () => {
       const retries = adapter.requests.filter(request => prompt(request).endsWith('上次输出不是合法 JSON，只输出 JSON。'))
       expect(retries).toHaveLength(writes)
       const last = records.at(-1)!.state as Dump
-      expect(last).toMatchObject({ observations: 0, writeErrors: writes, lastWriteError: 'importance: invalid JSON' })
+      expect(last).toMatchObject({ observations: 0, writeErrors: writes, lastWriteError: 'importance: unparseable output' })
     } finally { await ctx.fiber.dispose() }
   })
 })

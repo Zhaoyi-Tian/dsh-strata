@@ -7,8 +7,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ResolvedConfig } from '../config.js'
 import { registerMemoryMode, type MemoryMethod } from './core.js'
-import { domainHint, entryText, EXAMPLE_ITEMS, isObject, jsonCall, lastChars, strings, toEntries,
-  WHAT_TO_REMEMBER } from './episodes.js'
+import { domainHint, EXAMPLE_ITEMS, isObject, jsonCall, queryTail, stepText, strings, toSteps,
+  WHAT_TO_REMEMBER } from './items.js'
 import { Bm25Index } from './retrieve.js'
 
 export interface Mem0Memory {
@@ -42,7 +42,7 @@ export interface Mem0State {
   nextId: number
   /** Last game day seen, carried into the next batch. */
   day: number | null
-  /** The last m evicted entries, given to extraction as context only. */
+  /** The last m evicted steps, given to extraction as context only. */
   context: string[]
   last: Mem0Write | null
 }
@@ -145,10 +145,10 @@ export function mem0Method(config: ResolvedConfig): MemoryMethod<Mem0State> {
     init: () => ({ memories: [], nextId: 0, day: null, context: [], last: null }),
 
     async write(io, state, evicted) {
-      const { entries, day: carried } = toEntries(evicted, state.day)
-      if (entries.length === 0) return { ...state, day: carried }
-      const texts = entries.map(entryText)
-      const day = entries.at(-1)!.day
+      const { steps, day: carried } = toSteps(evicted, state.day)
+      if (steps.length === 0) return { ...state, day: carried }
+      const texts = steps.map(stepText)
+      const day = steps.at(-1)!.day
       const last: Mem0Write = { seqs: [evicted[0]!.seq, evicted.at(-1)!.seq], facts: [], candidates: 0, ops: [], none: 0 }
       const done = (memories = state.memories, nextId = state.nextId, writeError?: string): Mem0State => ({
         memories, nextId, day: carried, context: [...state.context, ...texts].slice(-options.contextItems),
@@ -161,7 +161,7 @@ export function mem0Method(config: ResolvedConfig): MemoryMethod<Mem0State> {
         prompt: `【前文】\n${state.context.join('\n') || '（无）'}\n【新内容】\n${texts.join('\n')}`,
         tag: 'extract',
       }, factsOf)
-      if ('error' in extracted) return done(undefined, undefined, extracted.error)
+      if (!extracted.ok) return done(undefined, undefined, extracted.error)
       last.facts = extracted.value
       if (last.facts.length === 0) return done()
 
@@ -178,7 +178,7 @@ export function mem0Method(config: ResolvedConfig): MemoryMethod<Mem0State> {
 
       // (c) One update call.
       const updated = await jsonCall(io, { prompt: updatePrompt(old, last.facts), tag: 'update' }, eventsOf)
-      if ('error' in updated) return done(undefined, undefined, updated.error)
+      if (!updated.ok) return done(undefined, undefined, updated.error)
 
       // (d) Apply in order; an unknown ID skips only that event, like the original's per-item try/except.
       const memories = new Map(byId)
@@ -212,7 +212,7 @@ export function mem0Method(config: ResolvedConfig): MemoryMethod<Mem0State> {
     render(_io, state, query) {
       const index = Bm25Index.from(state.memories.map(memory => [memory.id, memory.text] as const))
       const byId = new Map(state.memories.map(memory => [memory.id, memory]))
-      const lines = index.search(lastChars(query), options.topK).map(hit => {
+      const lines = index.search(queryTail(query), options.topK).map(hit => {
         const memory = byId.get(hit.id)!
         const when = memory.createdDay === null ? ''
           : memory.updatedDay === null || memory.updatedDay === memory.createdDay ? `（第${memory.createdDay}天记）`

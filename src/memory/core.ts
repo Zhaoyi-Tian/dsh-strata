@@ -95,10 +95,6 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
-/** Thrown by a mode's register function until phase 2 fills it in. */
-export const notImplemented = (mode: string) =>
-  new HarnessError(`mode ${mode} not implemented yet`, 'DSH_STRATA_MODE_NOT_IMPLEMENTED')
-
 export const frameView = (text: string) => ['<memory>', text, '</memory>'].filter(Boolean).join('\n')
 export const frameLive = (text: string) => `<memory-live>\n${text}\n</memory-live>`
 

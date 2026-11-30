@@ -13,8 +13,8 @@ import { registerHistory } from '../notes/history.js'
 import { textTokens } from '../tokens.js'
 import { sessionFor, TEXT_OUTPUT } from '../tools.js'
 import { foldWindow, initialWindowState, windowStateSchema } from '../window/windows.js'
-import { messageText, registerMemoryMode, type EvictedItem, type MemoryMethod } from './core.js'
-import { parseJsonBlock } from './llm.js'
+import { messageText, registerMemoryMode, type MemoryMethod } from './core.js'
+import { jsonCall, lastDay, stepText, toSteps } from './items.js'
 import { Bm25Index } from './retrieve.js'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -34,6 +34,8 @@ export interface MemgptState {
   summary: string
   /** Messages evicted to recall storage. */
   recall: number
+  /** Latest game day seen in evicted items, carried into the next batch. */
+  day: number | null
   /** Day of the latest core or archival edit. */
   modified: number | null
   /** Latest tool operations, newest last, for the dump. */
@@ -46,7 +48,6 @@ type Settings = ResolvedConfig['memgpt']
 const RECENT_OPS = 10
 // The loop's snapshot source, as in core.ts.
 const OBSERVATION: string = 'runtime-context'
-const DAY = /第\s*(\d+)\s*天/
 
 export const MEMGPT_GUIDE = [
   '记忆说明：你只能看到最近的一段经历，更早的会被移出上下文。你有三种记忆：',
@@ -60,13 +61,6 @@ export const MEMGPT_ALERT = '[系统提醒] 最近的经历很快会达到上限
 
 const summarySystem = (limit: number) =>
   `你的任务是总结一段即将被移出的游戏经历。输入包括上一份摘要和新移出的条目。用第一人称把两者合并成一份新摘要，不超过 ${limit} 字。只输出摘要。\n输出 JSON：{"summary":"…"}`
-const RETRY = '\n\n上次输出不是合法 JSON，只输出 JSON。'
-
-const itemLine = (item: EvictedItem) => {
-  const who = item.role === 'assistant' ? '动作' : item.role === 'tool' ? `结果(${item.tool ?? '?'})`
-    : item.source === 'runtime-context' ? '画面' : '输入'
-  return `#${item.seq} ${who}：${item.text}`
-}
 
 /** Metadata and both core blocks; shown on every request. */
 export function coreText(state: MemgptState, settings: Settings, archived = state.archival.length): string {
@@ -100,23 +94,21 @@ export function memgptMethod(settings: Settings): MemoryMethod<MemgptState> {
 
   return {
     name: 'memgpt',
-    init: () => ({ core: { self: '', world: '' }, archival: [], summary: '', recall: 0, modified: null, ops: [], writeError: null }),
+    init: () => ({ core: { self: '', world: '' }, archival: [], summary: '', recall: 0, day: null, modified: null, ops: [], writeError: null }),
 
     async write(io, state, evicted) {
-      const recall = state.recall + evicted.length
-      const items = evicted.filter(item => item.source !== 'memgpt-alert' && item.text !== '')
-      if (!settings.recursiveSummary || items.length === 0) return { ...state, recall }
-      const system = summarySystem(settings.summaryCharLimit)
-      const prompt = `上一份摘要：\n${state.summary || '（无）'}\n\n新移出的条目：\n${items.map(itemLine).join('\n')}`
-      const parse = (text: string) => {
-        const value = parseJsonBlock(text) as { summary?: unknown } | undefined
-        return typeof value?.summary === 'string' ? value.summary.trim() : undefined
-      }
-      const summary = parse(await io.llm({ system, prompt, tag: 'summarize' }))
-        ?? parse(await io.llm({ system, prompt: prompt + RETRY, tag: 'summarize' }))
-      return summary === undefined
-        ? { ...state, recall, writeError: 'summarize: no valid JSON after one retry' }
-        : { ...state, recall, summary, writeError: null }
+      const { steps, day } = toSteps(evicted, state.day)
+      const next = { ...state, recall: state.recall + evicted.length, day }
+      if (!settings.recursiveSummary || steps.length === 0) return next
+      const reply = await jsonCall(io, {
+        system: summarySystem(settings.summaryCharLimit),
+        prompt: `上一份摘要：\n${state.summary || '（无）'}\n\n新移出的条目：\n${steps.map(stepText).join('\n')}`,
+        tag: 'summarize',
+      }, value => {
+        const summary = (value as { summary?: unknown } | undefined)?.summary
+        return typeof summary === 'string' ? summary.trim() : undefined
+      })
+      return reply.ok ? { ...next, summary: reply.value, writeError: null } : { ...next, writeError: reply.error }
     },
 
     render: (_io, state) => [MEMGPT_GUIDE, ...state.summary ? [`<summary>\n${state.summary}\n</summary>`] : []].join('\n'),
@@ -221,8 +213,8 @@ function today(session: Session): number | null {
   for (const seq of session.surface.nodes.toReversed()) {
     const event = session.eventAt(seq)
     if (event?.type !== 'user/message' || event.data.source.kind !== OBSERVATION) continue
-    const match = DAY.exec(messageText(event.data))
-    if (match) return Number(match[1])
+    const day = lastDay(messageText(event.data))
+    if (day !== null) return day
   }
   return null
 }

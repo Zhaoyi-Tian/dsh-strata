@@ -1,6 +1,6 @@
 # CogMem v1
 
-CogMem 是我们自己的记忆方法，跑在共享记忆底座上（见 [memory-core.md](memory-core.md)），预算、检索器和日志都和其他模式相同。设计原则是一个模块只解决一种失败类型，模块之间可以单独关掉做消融。实现在 [src/memory/cogmem.ts](../src/memory/cogmem.ts) 和 [src/memory/cogmem/](../src/memory/cogmem/)，规格见 `mechanisms.md` §10。
+CogMem 是我们自己的记忆方法，跑在共享记忆底座上（见 [memory-core.md](memory-core.md)），预算、检索器和日志都和其他模式相同。设计原则是一个模块只解决一种失败类型，模块之间可以单独关掉做消融。实现在 [src/memory/cogmem.ts](../src/memory/cogmem.ts) 和 [src/memory/cogmem/](../src/memory/cogmem/)，规格见 [mechanisms.md](mechanisms.md) §10。
 
 ## 模块与失败类型
 
@@ -27,7 +27,7 @@ M4 留到 v2。
 | `goal_set(text, id?)` | 新建或更新目标，返回 id |
 | `goal_done(id, result?)` | 结束目标，之后不再显示 |
 | `fact_write(entity, attr, value, source, day, parent?)` | 写入一个版本，返回“已记录 X.a=v（第d天，src）；此前：…”。`(实体, 属性, 值, 天)` 完全相同的重复写入不生效；不同天的同值写入算再次确认 |
-| `belief(entity, attr)` | 只读，返回分层信念；示例见 `mechanisms.md` §10.4 |
+| `belief(entity, attr)` | 只读，返回分层信念；示例见 [mechanisms.md](mechanisms.md) §10.4 |
 | `history_*` | M2，见上 |
 
 ## 配置与消融

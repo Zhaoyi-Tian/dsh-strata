@@ -2,11 +2,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ResolvedConfig } from '../config.js'
 import { registerMemoryMode, type MemoryIO, type MemoryMethod } from './core.js'
-import { fitByScore, passageText, queryTail, toPassages, type Passage } from './passages.js'
+import { fitByScore, queryTail, stepText, toSteps, type Step } from './items.js'
 import { Bm25Index } from './retrieve.js'
 
 export interface RagState {
-  chunks: Passage[]
+  chunks: Step[]
   /** Latest game day seen, carried into the next batch. */
   day: number | null
   /** Seqs of the chunks added by the latest write. */
@@ -16,8 +16,8 @@ export interface RagState {
 export const RAG_HEADER = '与当前情况相关的早先记录（按时间排序）：'
 
 /** Chunk text as indexed and shown: the item text, cut to chunkMaxChars. */
-export function chunkText(chunk: Passage, maxChars: number): string {
-  const text = passageText(chunk)
+export function chunkText(chunk: Step, maxChars: number): string {
+  const text = stepText(chunk)
   return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text
 }
 
@@ -26,8 +26,8 @@ export function ragMethod(config: ResolvedConfig): MemoryMethod<RagState> {
     name: 'rag',
     init: () => ({ chunks: [], day: null, lastAdded: [] }),
     async write(_io, state, evicted) {
-      const { passages, day } = toPassages(evicted, state.day)
-      return { chunks: [...state.chunks, ...passages], day, lastAdded: passages.map(passage => passage.seq) }
+      const { steps, day } = toSteps(evicted, state.day)
+      return { chunks: [...state.chunks, ...steps], day, lastAdded: steps.map(step => step.seq) }
     },
     render: (io, state, query) => renderRag(io, state, query),
     dump: state => ({ chunks: state.chunks.length, day: state.day, lastAdded: state.lastAdded }),

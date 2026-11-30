@@ -1,6 +1,6 @@
 # dsh-strata
 
-DeepSeek Harness（dsh）的上下文管理插件，提供全上下文、全文摘要和自主笔记三种模式。
+DeepSeek Harness（dsh）的上下文管理插件，提供全上下文、全文摘要和自主笔记三种模式，以及一组在同一预算下比较的记忆模式（滑动窗口、观察遮蔽、RAG、Mem0、Zep、MemGPT、Generative Agents、A-MEM、HippoRAG、CogMem）。
 
 每次运行选择一种上下文模式。默认 `notes`：模型边干活边给自己记笔记；上下文快满时切换到新窗口，再通过笔记和会话历史找回需要的信息。
 
@@ -24,9 +24,18 @@ pnpm exec dsh --profile headless --patch ./full.yml "任务内容"
 | `notes`（默认） | 模型写笔记、查历史并换窗 | 10 个笔记、历史和窗口工具 |
 | `full` | 保留全部历史，达到 `full.stopAtTokens` 时结束；`null` 时由 API 容量限制 | 无，使用宿主的任务工具 |
 | `summary` | 当前全部历史做一次摘要，再用摘要替换历史 | 无，使用宿主的任务工具 |
-| `window` | 只保留最近 `memory.recentTokens` 的原文，更早的条目移出上下文 | 无 |
+| `window` | 只保留最近原文，更早的条目直接丢弃；默认原文窗口取 `memory.recentTokens + viewTokens + liveTokens`（8192），可用 `window.recentTokens` 覆盖 | 无 |
+| `mask` | OpenHands 观察遮蔽：移出窗口的条目只在 `<memory>` 里保留动作，工具结果和画面换成 `<MASKED>`；遮蔽列表上限 `memory.viewTokens`，原文窗口取总预算减去它（默认 6656） | 无 |
+| `rag` | 移出的每一步作为一块入 BM25 库，按当前观察取 top-k（默认 8），去重后按时间排序注入；不调 LLM | 无 |
+| `mem0` | Mem0：移出批次抽取事实，BM25 找相似旧记忆（整数 ID），一次调用执行 ADD/UPDATE/DELETE/NONE（DELETE 物理删除）；视图为按当前观察取的 top-k 事实 | 无 |
+| `zep` | Zep/Graphiti：抽取实体和带日期的边，一次调用判重复/矛盾，矛盾的旧边设 invalid_at/expired_at，从不删除；视图为带有效期的 `<FACTS>`/`<ENTITIES>` | 无 |
+| `memgpt` | MemGPT/Letta：self/world 两块核心记忆每步常驻（字数上限，编辑下一步即见）；档案记忆 BM25 检索；接近窗口上限时提醒一次；移出条目递归摘要进视图，原文可用 history 工具检索 | core_memory_append、core_memory_replace、archival_memory_insert、archival_memory_search、history_* |
+| `genagent` | Generative Agents 记忆流：移出时批量打重要度，按近因（按游戏日衰减）+重要度+相关性（BM25）检索；重要度累计超 150 时反思，生成带证据编号的想法 | 无 |
+| `amem` | A-MEM：每步一条笔记（关键词/背景/标签），BM25 取 5 个邻居，一次调用做链接与演化；视图为 top-k 笔记加一跳关联扩展 | 无 |
+| `hipporag` | HippoRAG：每批一次 OpenIE 抽实体和三元组建图，字二元组 Dice ≥ 0.8 加同义边，从查询实体做个性化 PageRank（damping 0.5），按 P·ppr 取 top-5 段落 | 无 |
+| `cogmem` | CogMem v1：目标栏每步重新注入；带来源和天数、只追加的语义表；按模型声明的上层链做分层信念（变化周期、过期判断、退回上层）；移出时调用 1 次 LLM 巩固；消融开关在 `cogmem.ablate` | goal_set、goal_done、fact_write、belief、history_* |
 
-`window` 及之后加入的记忆模式共用 [src/memory/core.ts](src/memory/core.ts)：上下文 = 系统提示 + 一个 `<memory>` 视图（≤ `memory.viewTokens`）+ 最近原文（≤ `memory.recentTokens`）+ 本步输入。移出窗口的条目交给各方法写入记忆，开发说明见 [docs/memory-core.md](docs/memory-core.md)。
+`window` 到 `cogmem` 这些记忆模式共用 [src/memory/core.ts](src/memory/core.ts)：上下文 = 系统提示 + 一个 `<memory>` 视图 + 最近原文 + 本步输入 + 可选的 `<memory-live>`。移出窗口的条目交给各方法写入记忆。所有记忆模式共用一份预算：`memory.recentTokens` 6144 + `viewTokens` 1536 + `liveTokens` 512 = 8192；`window` 和 `mask` 不用视图或 live，把这部分预算还给原文窗口，总量相同。需要检索的模式共用一个检索器（字二元组上的 BM25），写入调用共用同一个模型路由、同一套条目渲染和 JSON 容错。各方法的复现规格见 [docs/mechanisms.md](docs/mechanisms.md)（文末列出了实现偏差），底座和开发说明见 [docs/memory-core.md](docs/memory-core.md)，CogMem 见 [docs/cogmem.md](docs/cogmem.md)。
 
 每种模式新建运行与会话；恢复旧会话时沿用原模式。模式切换不会还原旧会话已经被摘要或清掉的上下文。`new_context` 只在 `notes` 模式内换窗，不改变运行模式。
 
@@ -69,7 +78,7 @@ pnpm exec dsh --profile headless --patch ./full.yml "任务内容"
 ```sh
 pnpm install --frozen-lockfile
 pnpm pack
-pnpm exec dsh plugin --profile headless add ./dsh-strata-0.1.3.tgz
+pnpm exec dsh plugin --profile headless add ./dsh-strata-0.2.0.tgz
 ```
 
 装好后重启对应 profile。安装补丁关闭宿主的原生自动压缩、`/compact`、工具结果裁剪、spill 和图像 offload，由本插件按 `mode` 启用一套上下文处理。

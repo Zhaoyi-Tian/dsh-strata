@@ -56,25 +56,29 @@ interface MemoryMethod<S> {
 约定：
 
 - **状态是纯 JSON**（不用 Map、Set、undefined 字段），当作不可变值，改动时返回新对象。会话恢复靠重放 `memory-state` 记录，不要把状态放在闭包里。
-- **只有 `write` 能调模型**。`io.llm` 走 `callMemoryLlm`：使用 agent 当前路由（模型、思考强度相同），`purpose: 'memory-write'`，请求和返回流分别记为 `plugin:dsh-strata/memory-request` / `memory-response`，`tag` 标明是哪一步（如 `extract`、`update`、`reflect`）。`maxTokens` 默认取 `memory.maxOutputTokens`，再退回路由的输出预算。调用失败会抛错并结束本轮，需要容错的方法自己捕获。
+- **只有 `write` 能调模型**。`io.llm` 走 `callMemoryLlm`：使用 agent 当前路由（模型、思考强度相同），`purpose: 'memory-write'`，请求和返回流分别记为 `plugin:dsh-strata/memory-request` / `memory-response`，`tag` 标明是哪一步（如 `extract`、`update`、`reflect`）。`maxTokens` 默认取 `memory.maxOutputTokens`，再退回路由的输出预算。调用失败会抛错并结束本轮；写入一般用下面的 `jsonCall`，它不抛错。
 - **`render` 是同步的纯函数**，按重要程度排列内容：超出 `viewTokens` 时从末尾截断。它只在首步和每次移出时调用，所以 `query` 是那一刻的输入；按查询检索的内容会保留到下一次移出。
 - **`live` 也是同步纯函数**，每次请求都调用，要短（默认 ≤ 1024 token），只放必须每步新鲜的内容；它按 pre-step 时的状态渲染，所以工具的改动在下一次请求就可见，而本步 `write` 的结果要到再下一步。
 - **工具**通过 `store.get/set` 读写状态，`set` 立即持久化；`live` 在下一次请求就反映，视图要到下一次移出才更新。需要模型马上看到的结果（如检索）应写在工具的返回值里。会话用 `sessionFor(exec)`（`src/tools.ts`）取得。
-- 模型输出的 JSON 用 `parseJsonBlock(text)`（`src/memory/llm.ts`）解析，解析不了返回 `undefined`。
+- **共用辅助**都在 [src/memory/items.ts](../src/memory/items.ts)（规格见 [mechanisms.md](mechanisms.md) §0）：
+  - `toSteps(evicted, day)` 把移出条目渲染成步 `#seq [第d天] 动作：… → 结果：…`：一次工具调用和它的结果合成一步，助手的其他文字丢掉；画面不渲染，只用来推进天数；每步标的是动作发生时已生效的天数，条目里出现的天数（结果末尾的次日画面、传闻里的旧日期）从下一步起生效；返回值里的 `day` 要存进状态，带给下一批。
+  - `lastDay` / `todayOf` 解析游戏日，`queryTail` 取查询末尾 400 字。
+  - `domainHint(session)`、`WHAT_TO_REMEMBER`、`EXAMPLE_ITEMS` 是各写入提示词共用的片段。
+  - `jsonCall(io, { system?, prompt, tag }, check)` 调一次模型并用 `parseJsonBlock` 解析，`check` 不通过或调用失败时追加 `RETRY_SUFFIX` 重试 1 次，仍失败返回 `{ ok: false, error }`（只有中止会抛错），方法把它记进 `writeError`。
 - 需要检索的方法统一用 `src/memory/retrieve.ts` 的 BM25（中文字二元组 + ASCII 词）：`Bm25Index.from(entries)`、`add`、`remove`、`search(query, memory.topK)`。索引不进状态，每次从状态重建即可。
 
 ## 新增一个模式
 
-1. 在 `src/memory/<mode>.ts` 里实现方法，并把占位的 `register<Mode>Mode` 换成：
+1. 在 `src/memory/<mode>.ts` 里实现方法，并导出注册函数：
 
    ```ts
-   export function registerMem0Mode(ctx: Context, config: ResolvedConfig): void {
-     registerMemoryMode(ctx, config, mem0Method(ctx, config))
+   export function registerFooMode(ctx: Context, config: ResolvedConfig): void {
+     registerMemoryMode(ctx, config, fooMethod(config))
    }
    ```
 
-   需要额外能力时可以在这里多注册，例如 memgpt 复用历史工具。注意 `registerHistory` 依赖 notes 的 `contextWindow` 投影，复用前要处理这一点。
-2. 本模式的配置字段只加在 `src/config.ts` 里自己的子对象（如 `mem0: z.object({ … })`），不要改动 `memory` 共用段和其他模式的子对象。`registry.ts` 和 `index.ts` 不需要改。
+   需要额外能力时可以在这里多注册，例如 memgpt 和 cogmem 复用历史工具。注意 `registerHistory` 依赖 notes 的 `contextWindow` 投影，复用前要先注册它（见 [src/memory/memgpt.ts](../src/memory/memgpt.ts)）。
+2. 在 `src/config.ts` 的 `MODES` 里加上模式名，在 [src/memory/registry.ts](../src/memory/registry.ts) 里登记注册函数。本模式的配置字段只加在自己的子对象里（如 `mem0: z.object({ … })`），不要改动 `memory` 共用段和其他模式的子对象。
 3. 测试放在 `tests/memory/<mode>.spec.ts`，参照 `tests/memory/core.spec.ts`，辅助函数在 `tests/memory/harness.ts`：`game()` 模拟 strata 的单工具循环和画面注入，`routed()` 把 memory-write 调用和 agent 调用分开应答，`dumps()` 读快照，`views()` 取每次请求里的视图。至少覆盖写入、视图和预算。
 4. 在 README 的模式表里加一行。
 

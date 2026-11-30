@@ -12,7 +12,7 @@ const seeded = (): AmemState => ({
   notes: [note('n0', '动作：去 柳溪 → 结果：樵夫摊上卖铁'), note('n1', '动作：找 渔夫 → 结果：渔夫卖茶')],
   nextId: 2, day: 2, last: null,
 })
-const batch = step(41, '找 樵夫', '第9天，你从樵夫手里买下铁，他短秤。')
+const batch = step(41, '找 樵夫', '第9天，你从樵夫手里买下铁，他短秤。', '第9天 柳溪')
 const neighbourIds = (call: Call) => [...call.prompt.matchAll(/^memory id:(n\d+)\t/gm)].map(match => match[1]!)
 const analysis = (n: number) => json({ notes: Array.from({ length: n }, (_, i) => ({ keywords: ['樵夫', '铁', `k${i}`], context: `樵夫短秤 ${i}`, tags: ['交易', '樵夫', '短秤'] })) })
 
@@ -41,7 +41,7 @@ describe('amem write', () => {
     expect(n0).toMatchObject({ links: ['n2'], context: 'n0 新背景', tags: ['n0-tag'] })
     expect(n0!.history).toEqual([{ seq: 41, context: '动作：去 柳溪 → 结果：樵夫摊上卖铁的背景', tags: ['旧'] }])
     expect(n1).toMatchObject({ context: 'n1 新背景', tags: ['n1-tag'], links: [] })
-    expect(state.last).toEqual({ seqs: [41, 42], added: ['n2'], links: [['n2', 'n0']], evolved: order, calls: 1 })
+    expect(state.last).toEqual({ seqs: [40, 42], added: ['n2'], links: [['n2', 'n0']], evolved: order, calls: 1 })
     expect(state.day).toBe(9)
     expect(method.dump!(state)).toEqual({ notes: 3, links: 1, day: 9, last: state.last })
   })

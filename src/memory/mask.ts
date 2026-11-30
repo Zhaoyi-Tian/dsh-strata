@@ -15,11 +15,11 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ResolvedConfig } from '../config.js'
 import { registerMemoryMode, type EvictedItem, type MemoryIO, type MemoryMethod } from './core.js'
+import { callAction, lastDay, oneLine } from './items.js'
 import { rawWindowConfig, totalTokens } from './window.js'
 
 export const MASKED = '<MASKED>'
 const HEADER = '更早的动作（结果已省略）：'
-const DAY = /第\s*(\d+)\s*天/g
 
 export interface MaskEntry {
   seq: number
@@ -32,32 +32,13 @@ export interface MaskEntry {
 }
 export interface MaskState { day: number | null; entries: MaskEntry[] }
 
-const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
-
-function lastDay(text: string, day: number | null): number | null {
-  const match = [...text.matchAll(DAY)].at(-1)
-  return match === undefined ? day : Number(match[1])
-}
-
-/** A call reads as its only string argument when it has one (e.g. strata_step's action), else `name(arguments)`. */
-function callText(name: string, args: string): string {
-  try {
-    const parsed: unknown = JSON.parse(args)
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const values = Object.values(parsed)
-      if (values.length === 1 && typeof values[0] === 'string') return values[0]
-    }
-  } catch {}
-  return `${name}(${args})`
-}
-
 /** Text and tool calls of an evicted assistant item, from its session event when available. */
 function action(io: MemoryIO, item: EvictedItem): { text: string; calls: number } {
   const event = io.session.eventAt(item.seq)
   const message = event === undefined ? null : io.session.deriveEventMessage(event)
   if (message?.role !== 'assistant') return { text: oneLine(item.text), calls: 0 }
   const parts = message.content.flatMap(block => block.type === 'text' ? [oneLine(block.text)]
-    : block.type === 'tool-call' ? [oneLine(callText(block.name, block.arguments))] : [])
+    : block.type === 'tool-call' ? [oneLine(callAction(block.name, block.arguments))] : [])
   return { text: parts.filter(Boolean).join('；'), calls: message.content.filter(block => block.type === 'tool-call').length }
 }
 
@@ -82,7 +63,7 @@ export const maskMethod: MemoryMethod<MaskState> = {
         const text = oneLine(item.text)
         if (text !== '') entries.push({ seq: item.seq, day, action: `用户：${text}`, masked: false })
       }
-      day = lastDay(item.text, day)
+      day = lastDay(item.text) ?? day
     }
     // Keep only what the view shows, so the dumped state is the masked list the model sees.
     while (entries.length > 0 && io.tokens(renderMasked(entries)) > io.config.memory.viewTokens) entries.shift()

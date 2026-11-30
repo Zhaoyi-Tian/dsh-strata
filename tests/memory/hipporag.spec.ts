@@ -134,7 +134,7 @@ describe('hipporag mode', () => {
       const records = dumps(failing.agent.session)
       const writes = records.filter(record => record.evicted.length > 0).length
       expect(calls).toBe(2 * writes)
-      expect(records.at(-1)!.state).toMatchObject({ passages: 0, writeErrors: writes, lastWriteError: 'openie: invalid JSON' })
+      expect(records.at(-1)!.state).toMatchObject({ passages: 0, writeErrors: writes, lastWriteError: 'openie: unparseable output' })
       expect(text(failing.agent.session.deriveMessages().at(-1)!)).toBe('done')
     } finally { await failing.ctx.fiber.dispose() }
   })

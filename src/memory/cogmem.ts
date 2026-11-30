@@ -11,18 +11,17 @@ import { registerHistory } from '../notes/history.js'
 import { sessionFor, TEXT_OUTPUT } from '../tools.js'
 import { foldWindow, initialWindowState, windowStateSchema } from '../window/windows.js'
 import { messageText, registerMemoryMode, type EvictedItem, type MemoryIO, type MemoryMethod, type MemoryStore } from './core.js'
-import { parseJsonBlock } from './llm.js'
+import { domainHint, jsonCall, lastDay, queryTail, stepText, todayOf, toSteps } from './items.js'
 import { Bm25Index } from './retrieve.js'
-import { consolidatePrompt, guidance, RETRY, type Modules } from './cogmem/prompts.js'
+import { consolidatePrompt, guidance, type Modules } from './cogmem/prompts.js'
 import {
-  ancestors, attrsOf, beliefText, cardText, entityDoc, historyOf, initState, lastDay, mentioned, resolveEntity,
+  ancestors, attrsOf, beliefText, cardText, entityDoc, historyOf, initState, mentioned, resolveEntity,
   SOURCES, tableLines, versionLine, writeFact, type CogState, type FactInput, type Show, type Source,
 } from './cogmem/table.js'
 
 export type { CogState } from './cogmem/table.js'
 
 const BELIEFS_KEPT = 5
-const DOMAIN_CHARS = 4000
 
 /** Which modules a configuration keeps, and what model-facing text shows. */
 export function modulesOf(config: ResolvedConfig): { modules: Modules; show: Show } {
@@ -41,28 +40,6 @@ export function modulesOf(config: ResolvedConfig): { modules: Modules; show: Sho
   return { modules, show }
 }
 
-/** Items as `#<seq> [第<d>天] 动作：… → 结果：…` (mechanisms §0.1), with the running day after them. */
-export function renderItems(items: readonly EvictedItem[], day: number | null, pattern: RegExp): { text: string; day: number | null } {
-  type Entry = { seq: number; head: string; body: string; results: string[] }
-  const entries: Entry[] = []
-  for (const item of items) {
-    const owner = entries.at(-1)
-    if (item.role === 'tool' && owner?.head === '动作') owner.results.push(item.text)
-    else {
-      const head = item.role === 'assistant' ? '动作' : item.role === 'tool' ? '结果'
-        : item.source === 'runtime-context' ? '画面' : '消息'
-      entries.push({ seq: item.seq, head, body: item.text, results: [] })
-    }
-  }
-  const lines = entries.map(entry => {
-    const text = `${entry.head}：${entry.body}${entry.results.length > 0 ? ` → 结果：${entry.results.join(' ')}` : ''}`
-      .replaceAll('\n', ' ')
-    day = lastDay(pattern, text) ?? day
-    return `#${entry.seq}${day === null ? '' : ` [第${day}天]`} ${text}`
-  })
-  return { text: lines.join('\n'), day }
-}
-
 const openGoals = (state: CogState) => state.goals.filter(goal => goal.doneDay === null && goal.result === null)
 
 /** Relevant entities in priority order: named in the query, their parents, named in open goals, then BM25. */
@@ -74,7 +51,7 @@ export function relevant(state: CogState, query: string, limit: number, options:
   if (options.parents) tiers.push(named.flatMap(name => ancestors(state, name)))
   if (options.goals) tiers.push(mentioned(state, openGoals(state).map(goal => goal.text).join('\n')))
   const index = Bm25Index.from(Object.keys(state.entities).map(name => [name, entityDoc(state, name)] as const))
-  tiers.push(index.search(query.slice(-400), limit).map(hit => hit.id))
+  tiers.push(index.search(queryTail(query), limit).map(hit => hit.id))
   return [...new Set(tiers.flat())].slice(0, limit)
 }
 
@@ -82,7 +59,7 @@ export function relevant(state: CogState, query: string, limit: number, options:
 const OWN_TOOLS = new Set(['goal_set', 'goal_done', 'fact_write', 'belief', 'history_list_items', 'history_search_contents', 'history_read_item'])
 
 /** Day of the latest observation or tool result on the surface; memory text, memory tools and the model's own words are skipped. */
-function todayOf(session: Session, pattern: RegExp, fallback: number | null): number | null {
+function surfaceToday(session: Session, pattern: RegExp, fallback: number | null): number | null {
   const messages = session.surface.nodes.flatMap(seq => {
     const event = session.eventAt(seq)
     if (event === undefined || event.type === 'system/message') return []
@@ -94,16 +71,10 @@ function todayOf(session: Session, pattern: RegExp, fallback: number | null): nu
     : message.content.flatMap(block => block.type === 'tool-call' && OWN_TOOLS.has(block.name) ? [block.id as string] : [])))
   for (const message of messages.toReversed()) {
     if (message.role === 'assistant' || (message.role === 'tool' && own.has(message.toolCallId))) continue
-    const day = lastDay(pattern, messageText(message))
+    const day = lastDay(messageText(message), pattern)
     if (day !== null) return day
   }
   return fallback
-}
-
-/** The agent's system head stands in for the shared DOMAIN_HINT (§0.4). */
-function domainOf(session: Session): string {
-  const head = session.deriveMessages().find(message => message.role === 'system')
-  return head === undefined ? '' : messageText(head).slice(0, DOMAIN_CHARS)
 }
 
 const str = (value: unknown) => typeof value === 'string' ? value.trim() : typeof value === 'number' ? String(value) : ''
@@ -132,7 +103,8 @@ export function cogmemMethod(ctx: Context, config: ResolvedConfig): MemoryMethod
 
   /** M6: one call turns the evicted batch into facts; bad JSON gets one retry, then a writeError. */
   async function consolidate(io: MemoryIO, state: CogState, evicted: readonly EvictedItem[]): Promise<CogState> {
-    const { text, day } = renderItems(evicted, state.day, pattern)
+    const { steps, day } = toSteps(evicted, state.day, pattern)
+    const text = steps.map(stepText).join('\n')
     if (!modules.consolidate || text === '') return { ...state, day }
     const seq = evicted.at(-1)!.seq as number
     const existing = relevant(state, text, config.cogmem.existingInPrompt, { parents: true, goals: false }).map(name => {
@@ -143,19 +115,15 @@ export function cogmemMethod(ctx: Context, config: ResolvedConfig): MemoryMethod
       })
       return `${name}${parent ? `(${parent})` : ''} ${facts.join(' ')}`.trim()
     })
-    const system = consolidatePrompt(domainOf(io.session), existing.join('\n'))
-    let facts: unknown[] | undefined
-    try {
-      facts = factsOf(parseJsonBlock(await io.llm({ system, prompt: text, tag: 'consolidate' })))
-        ?? factsOf(parseJsonBlock(await io.llm({ system, prompt: text + RETRY, tag: 'consolidate-retry' })))
-    } catch (error: unknown) {
-      if (io.signal.aborted) throw error
-      ctx.logger.warn('cogmem: consolidation call failed; the batch stays in history only', error)
-      return { ...state, day, writeError: `consolidate #${evicted[0]!.seq}-#${seq}: ${error instanceof Error ? error.message : String(error)}` }
+    const reply = await jsonCall(io, {
+      system: consolidatePrompt(domainHint(io.session), existing.join('\n')), prompt: text, tag: 'consolidate',
+    }, factsOf)
+    if (!reply.ok) {
+      ctx.logger.warn('cogmem: consolidation failed; the batch stays in history only', reply.error)
+      return { ...state, day, writeError: `#${evicted[0]!.seq}-#${seq} ${reply.error}` }
     }
-    if (facts === undefined) return { ...state, day, writeError: `consolidate #${evicted[0]!.seq}-#${seq}: no JSON facts` }
     let next: CogState = { ...state, day, writeError: null }
-    for (const raw of facts) {
+    for (const raw of reply.value) {
       const fact = factOf(raw, day)
       if (fact !== null) next = writeFact(next, fact, seq, 'consolidate').state
     }
@@ -172,7 +140,7 @@ export function cogmemMethod(ctx: Context, config: ResolvedConfig): MemoryMethod
     },
 
     render(io, state, query) {
-      const today = lastDay(pattern, query) ?? state.day
+      const today = todayOf(query, state.day, pattern)
       const head = `${guidance(modules)}\n<facts>`
       let used = io.tokens(`${head}\n</facts>`)
       const cards: string[] = []
@@ -213,7 +181,7 @@ export function cogmemMethod(ctx: Context, config: ResolvedConfig): MemoryMethod
 type FactArgs = { entity: string; attr: string; value: string; source?: string; day: number; parent?: string }
 
 function tools(store: MemoryStore<CogState>, modules: Modules, show: Show, pattern: RegExp): ToolDefinition[] {
-  const today = (session: Session) => todayOf(session, pattern, store.get(session).day)
+  const today = (session: Session) => surfaceToday(session, pattern, store.get(session).day)
   const result: ToolDefinition[] = []
 
   if (modules.goals) {

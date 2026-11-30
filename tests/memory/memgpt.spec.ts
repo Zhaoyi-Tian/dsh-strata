@@ -150,9 +150,8 @@ describe('memgpt eviction', () => {
 
       // Recursive summary: the retry fixes the first, each later call sees the previous summary.
       expect(prompts[0]).toContain('上一份摘要：\n（无）')
-      expect(prompts[0]).toContain('输入：start the game')
-      expect(prompts[0]).toMatch(/动作：work\(\{"i":0\}\)/)
-      expect(prompts[0]).toMatch(/结果\(work\)：RESULT-0/)
+      expect(prompts[0]).toContain('用户：start the game')
+      expect(prompts[0]).toMatch(/动作：work\(\{"i":0\}\) → 结果：RESULT-0/)
       expect(prompts[0]).not.toContain(MEMGPT_ALERT)
       expect(prompts[1]).toBe(`${prompts[0]}\n\n上次输出不是合法 JSON，只输出 JSON。`)
       expect(prompts[2]).toContain('上一份摘要：\nSUM-2')
@@ -187,7 +186,7 @@ describe('memgpt eviction', () => {
       const final = state(ctx, agent)
       expect(final.recall).toBeGreaterThan(0)
       expect(final.summary).toBe('')
-      expect(final.writeError).toMatch(/no valid JSON/)
+      expect(final.writeError).toBe('summarize: unparseable output')
     } finally { await ctx.fiber.dispose() }
   })
 

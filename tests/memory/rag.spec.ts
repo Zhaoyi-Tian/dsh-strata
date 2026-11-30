@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { EvictedItem } from '../../src/memory/core.ts'
-import { toPassages, passageText, lastDay } from '../../src/memory/passages.ts'
+import { lastDay, stepText, toSteps } from '../../src/memory/items.ts'
 import { renderRag, RAG_HEADER, type RagState } from '../../src/memory/rag.ts'
 import { agentRequests, balanced, dumps, send, text, views } from './harness.ts'
 import { fakeIo, strataGame, strataSteps } from './strata-game.ts'
@@ -9,9 +9,9 @@ import { fakeIo, strataGame, strataSteps } from './strata-game.ts'
 const item = (seq: number, role: EvictedItem['role'], body: string, extra: Partial<EvictedItem> = {}): EvictedItem =>
   ({ seq: SessionSeq(seq), role, text: body, ...extra })
 
-describe('passages (§0.1)', () => {
+describe('steps (§0.1)', () => {
   it('pairs each call with its result and dates it by the day in force when acting', () => {
-    const { passages, day } = toPassages([
+    const { steps, day } = toSteps([
       item(1, 'user', '开始游戏', { source: 'user' }),
       item(2, 'user', '第 2 天，你在石门醒来。', { source: 'runtime-context' }),
       item(3, 'assistant', '去柳溪看看\nstrata_step({"action":"去 柳溪"})'),
@@ -21,7 +21,7 @@ describe('passages (§0.1)', () => {
       item(7, 'assistant', 'other({"x":1})'),
       item(8, 'tool', 'ok', { tool: 'other' }),
     ], null)
-    expect(passages.map(passageText)).toEqual([
+    expect(steps.map(stepText)).toEqual([
       '#1 用户：开始游戏',
       '#3 [第2天] 动作：去 柳溪 → 结果：你沿着田埂走到柳溪。 绣娘的摊上摆着铁。',
       '#5 [第2天] 动作：找 樵夫 → 结果：你从樵夫手里买下铁，他短秤。 第 3 天，你在柳溪醒来。',
@@ -29,7 +29,7 @@ describe('passages (§0.1)', () => {
     ])
     expect(day).toBe(3)
     expect(lastDay('第 1 天 … 第12天')).toBe(12)
-    expect(lastDay('nothing')).toBeUndefined()
+    expect(lastDay('nothing')).toBeNull()
   })
 })
 

@@ -1,14 +1,5 @@
 /** CogMem prompts (docs/mechanisms.md §10.4); shared fragments follow §0.4. */
-
-/** §0.4 WHAT_TO_REMEMBER, shared with the other extracting methods. */
-export const WHAT_TO_REMEMBER = `- 实体之间的归属：人在哪个村、村在哪个地区。
-- 实体属性的观察结果：谁卖什么、谁守信或短秤，以及是在第几天观察到的。
-- 任务与结果：东家要什么、选了谁、成没成。
-- 时间线：第几世、第几天、转世时跳过了多少天。`
-
-/** §0.4 EXAMPLE_ITEMS. */
-export const EXAMPLE_ITEMS = `#41 [第2天] 动作：去 柳溪 → 结果：你沿着田埂走到柳溪。绣娘的摊上摆着铁，樵夫的摊上摆着铁，渔夫的摊上摆着铁，乞丐的摊上摆着铁。
-#43 [第2天] 动作：找 樵夫 → 结果：你从樵夫手里买下铁，回去过秤，少了两成——他短秤。东家沉下了脸。`
+import { EXAMPLE_ITEMS, WHAT_TO_REMEMBER } from '../items.js'
 
 const EXAMPLE_OUTPUT = `{"facts":[
   {"entity":"绣娘","attr":"卖什么","value":"铁","source":"observed","day":2,"parent":"柳溪"},
@@ -21,7 +12,7 @@ const EXAMPLE_OUTPUT = `{"facts":[
 export function consolidatePrompt(domain: string, existing: string): string {
   return `你负责把即将移出上下文的游戏经历整理成结构化事实，写入长期记忆的语义表。移出后原文不再出现在上下文里（只能通过历史检索找回），所以以后要用到的信息都要写成事实。
 游戏说明：
-${domain || '（无）'}
+${domain}
 要记什么：
 ${WHAT_TO_REMEMBER}
 语义表中已有的相关实体（供复用名字、上层和属性名）：
@@ -39,8 +30,6 @@ ${EXAMPLE_ITEMS}
 示例输出：
 ${EXAMPLE_OUTPUT}`
 }
-
-export const RETRY = '\n\n上次输出不是合法 JSON，只输出 JSON。'
 
 export interface Modules { goals: boolean; source: boolean; time: boolean; beliefTool: boolean; beliefText: boolean; consolidate: boolean }
 

@@ -13,7 +13,7 @@ const seeded = (): ZepState => ({
   edges: [edge('e0', '樵夫', '守信', '樵夫守信', 1), edge('e1', '樵夫', '铁', '樵夫摊上卖铁', 2)],
   episodes: [{ id: 0, seqs: [1, 20], day: 2 }], recent: ['#3 [第2天] 动作：去 柳溪 → 结果：到了。'], nextEdge: 2, day: 8, last: null,
 })
-const batch = step(41, '找 樵夫', '第9天，你从樵夫手里买下铁，回去过秤，少了两成——他短秤。')
+const batch = step(41, '找 樵夫', '第9天，你从樵夫手里买下铁，回去过秤，少了两成——他短秤。', '第9天 柳溪')
 const extraction = {
   entities: [{ name: '樵夫', type: '人' }, { name: '短 秤', type: '性状' }],
   edges: [
@@ -54,7 +54,7 @@ describe('zep write', () => {
     expect(state.edges[1]).toMatchObject({ invalidAt: null, expiredSeq: null, episodes: [0, 1] })
     expect(state.edges[2]).toMatchObject({ source: '樵夫', target: '短秤', relation: 'HAS_TRAIT', validAt: 9, createdSeq: 42, episodes: [1] })
     expect(state.entities.find(entity => entity.name === '短秤')).toEqual({ name: '短秤', type: '性状' })
-    expect(state.episodes.at(-1)).toEqual({ id: 1, seqs: [41, 42], day: 9 })
+    expect(state.episodes.at(-1)).toEqual({ id: 1, seqs: [40, 42], day: 9 })
     expect(state.last).toEqual({ episode: 1, entities: 1, added: ['e2'],
       duplicates: [{ new: '樵夫摊上卖铁', edge: 'e1' }], invalidated: [{ id: 'e0', fact: '樵夫守信', invalidAt: 9 }] })
     expect(seeded().edges[0]!.invalidAt).toBeNull()
