@@ -1,5 +1,6 @@
 /** Provider usage plus estimates for content added since the latest request. */
 import type { Context } from '@deepseek-ai/cordis'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-token-meter'
 
@@ -17,4 +18,9 @@ export function requestTokens(ctx: Context, session: Session): number {
     added += node.tokens
   }
   return measurement.totalTokens
+}
+
+/** Heuristic tokens of one text, priced as a user message by the host meter. */
+export function textTokens(ctx: Context, text: string): number {
+  return ctx.tokenMeter.estimateMessage(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }))
 }

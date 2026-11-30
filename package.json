@@ -1,7 +1,7 @@
 {
   "name": "dsh-strata",
-  "version": "0.1.3",
-  "description": "Context windows, checkpoint notes, and session history recovery for DeepSeek Harness.",
+  "version": "0.2.0",
+  "description": "Context windows, checkpoint notes, session history recovery, and comparable memory modes (window, mask, RAG, Mem0, Zep, MemGPT, Generative Agents, A-MEM, HippoRAG, CogMem) for DeepSeek Harness.",
   "type": "module",
   "license": "MIT",
   "repository": {
