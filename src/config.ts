@@ -31,6 +31,7 @@ export const Config = z.object({
     // Evict down to this once recentTokens is exceeded; null is half of recentTokens.
     evictToTokens: z.union([integer(0), z.const(null)]),
     viewTokens: integer(0).default(4096),
+    liveTokens: integer(0).default(1024),
     topK: integer(1).default(8),
     maxOutputTokens: limit(),
   }).default({}),

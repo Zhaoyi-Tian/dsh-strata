@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createMessage, createToolResultMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { createMessage, createToolResultMessage, createUserMessage, ToolCallId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { Config } from '../../src/index.ts'
 import { MODES } from '../../src/config.ts'
@@ -14,7 +14,7 @@ import { agentRequests, balanced, dumps, FILLER, game, harness, routed, send, se
 describe('memory config and registry', () => {
   it('adds the memory modes with shared and per-mode defaults', () => {
     for (const mode of MODES) expect(Config({ mode }).mode).toBe(mode)
-    expect(settings({}).memory).toEqual({ recentTokens: 8192, evictToTokens: 4096, viewTokens: 4096, topK: 8, maxOutputTokens: null })
+    expect(settings({}).memory).toEqual({ recentTokens: 8192, evictToTokens: 4096, viewTokens: 4096, liveTokens: 1024, topK: 8, maxOutputTokens: null })
     expect(settings({ memory: { recentTokens: 1001 } }).memory.evictToTokens).toBe(500)
     expect(settings({ memory: { recentTokens: 1000, evictToTokens: 0 } }).memory.evictToTokens).toBe(0)
     expect(() => settings({ memory: { recentTokens: 1000, evictToTokens: 1000 } })).toThrow('evictToTokens < recentTokens')
@@ -192,6 +192,48 @@ describe('memory core in AgentLoop', () => {
       expect(shown.slice(0, first)).toEqual(Array(first).fill('<memory>\ncount 0\n</memory>'))
       expect(shown.slice(first).every(view => view === '<memory>\ncount 2\n</memory>')).toBe(true)
       expect(dumps(agent.session).map(record => record.view)).toEqual(shown)
+    } finally { await ctx.fiber.dispose() }
+  })
+
+  it('puts fresh live text at the tail of every request, keeping one copy on the surface', async () => {
+    const bump = (id: string) => toolCallResponse(id, 'bump', {})
+    const method: MemoryMethod<number> = {
+      name: 'goals', init: () => 0, render: (_io, state) => `view ${state}`, live: (_io, state) => `goal ${state}`,
+      tools: store => [defineTool({
+        name: 'bump', description: 'bump', parameters: {}, output: TEXT_OUTPUT,
+        async execute(_args, exec) { store.set(sessionFor(exec), store.get(sessionFor(exec)) + 1); return 'ok' },
+      })],
+    }
+    const work = (i: number) => toolCallResponse(`c${i}`, 'work', { i })
+    const { ctx, agent, adapter } = await game([bump('a'), work(0), work(1), bump('b'), ...[2, 3, 4, 5, 6].map(work), textResponse('done')], { mode: 'full' })
+    try {
+      await withMethod(ctx, method, { memory: { recentTokens: 400 } })
+      await send(agent, 'go')
+      const live = (request: GenerateOptions) => request.messages.filter(message => text(message).startsWith('<memory-live>'))
+      for (const request of adapter.requests) expect(live(request)).toHaveLength(1)
+      expect(adapter.requests.map(request => text(live(request)[0]!))).toEqual(
+        [0, 1, 1, 1, 2, 2, 2, 2, 2, 2].map(n => `<memory-live>\ngoal ${n}\n</memory-live>`))
+      const records = dumps(agent.session)
+      expect(records.map(record => record.live)).toEqual(adapter.requests.map(request => text(live(request)[0]!)))
+      expect(records.some(record => record.evicted.length > 0)).toBe(true)
+      for (let i = 1; i < records.length; i += 1) {
+        if (records[i]!.evicted.length > 0) continue
+        // Live text is last, after this step's input; everything before the old copy is unchanged.
+        const request = adapter.requests[i]!.messages
+        expect(request.at(-1)).toBe(live(adapter.requests[i]!)[0])
+        // After a work step the new observation precedes it; a bump leaves the observation unchanged.
+        if (text(request.at(-2)!) !== 'ok') expect(text(request.at(-2)!)).toMatch(/observation \d$/)
+        const previous = adapter.requests[i - 1]!.messages.slice(0, -1)
+        expect(request.slice(0, previous.length)).toEqual(previous)
+      }
+      const liveNodes = agent.session.surface.nodes.filter(seq => {
+        const event = agent.session.eventAt(seq)
+        return event?.type === 'user/message' && event.data.source.kind === 'memory-live'
+      })
+      expect(liveNodes).toHaveLength(1)
+      expect(agent.session.deriveMessages().filter(message => text(message).startsWith('<memory-live>'))).toHaveLength(1)
+      const restored = ctx.sessions.create(undefined, { seed: agent.session.snapshotEvents() })
+      expect(restored.deriveMessages()).toEqual(agent.session.deriveMessages())
     } finally { await ctx.fiber.dispose() }
   })
 

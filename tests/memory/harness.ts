@@ -48,7 +48,7 @@ export const steps = (n: number) => [...Array.from({ length: n }, (_, i) => tool
 export const text = (message: Message) => message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n')
 export const views = (request: GenerateOptions) => request.messages.filter(message => text(message).startsWith('<memory>'))
 export const dumps = (session: Session) => session.snapshotEvents().filter(event => event.type === 'plugin:dsh-strata/memory-dump')
-  .map(event => event.data as { mode: string; recentTokens: number; contextTokens: number; evicted: number[]; view: string; state: unknown })
+  .map(event => event.data as { mode: string; recentTokens: number; contextTokens: number; evicted: number[]; view: string; live: string; state: unknown })
 export const agentRequests = (requests: GenerateOptions[]) => requests.filter(request => request.purpose !== MEMORY_PURPOSE)
 
 /** Every tool result follows its call, and every call is answered, within one request. */

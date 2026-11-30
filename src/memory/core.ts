@@ -5,7 +5,7 @@
  */
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
-import { createUserMessage, HarnessError, type LlmCallConfig, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createSystemMessage, createUserMessage, HarnessError, type LlmCallConfig, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { appendPluginRecord, pluginRecordOf, type Session, type SessionEvent, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -58,6 +58,11 @@ export interface MemoryMethod<S> {
    * Called on the first step and on each eviction only; the view stays byte-identical in between.
    */
   render(io: MemoryIO, state: S, query: string): string
+  /**
+   * Small text that must be fresh on every request, e.g. current goals; cut to memory.liveTokens from the end.
+   * It enters at the tail with this step's input and its previous copy leaves the surface, so only one remains.
+   */
+  live?(io: MemoryIO, state: S, query: string): string
   /** Model-facing tools; registered once with the plugin. */
   tools?(store: MemoryStore<S>): ToolDefinition[]
   /** What the memory-dump record stores; the whole state by default. */
@@ -74,7 +79,7 @@ declare module '@deepseek-ai/dsh-session/types' {
       mode: string; turn: number; step: number
       /** Estimated tokens of the whole surface, and of the recent items after the view. */
       contextTokens: number; recentTokens: number
-      evicted: SessionSeq[]; view: string; state: unknown
+      evicted: SessionSeq[]; view: string; live: string; state: unknown
     }
   }
 }
@@ -85,6 +90,8 @@ declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
     /** @persistenceAttribution */
     'memory-view': { kind: 'memory-view'; mode: string }
+    /** @persistenceAttribution */
+    'memory-live': { kind: 'memory-live'; mode: string }
   }
 }
 
@@ -93,6 +100,7 @@ export const notImplemented = (mode: string) =>
   new HarnessError(`mode ${mode} not implemented yet`, 'DSH_STRATA_MODE_NOT_IMPLEMENTED')
 
 export const frameView = (text: string) => ['<memory>', text, '</memory>'].filter(Boolean).join('\n')
+export const frameLive = (text: string) => `<memory-live>\n${text}\n</memory-live>`
 
 /** Cut text from the end, preferring line boundaries, until it fits the token budget. */
 export function fitTokens(ctx: Context, text: string, budget: number): string {
@@ -113,9 +121,14 @@ export function messageText(message: Message): string {
 
 const isView = (event: SessionEvent | undefined) =>
   event?.type === 'user/message' && event.data.source.kind === 'memory-view'
+const isLive = (event: SessionEvent | undefined) =>
+  event?.type === 'user/message' && event.data.source.kind === 'memory-live'
 
 function viewMessage(mode: string, text: string): UserMessage {
   return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'memory-view', mode } })
+}
+function liveMessage(mode: string, text: string): UserMessage {
+  return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'memory-live', mode } })
 }
 
 /** Register the recent window, state projection, view, dumps and tools of one method. */
@@ -148,21 +161,30 @@ export function registerMemoryMode<S>(ctx: Context, config: ResolvedConfig, meth
   const view = (io: MemoryIO, query: string) =>
     frameView(fitTokens(ctx, method.render(io, store.get(io.session), query), config.memory.viewTokens))
   // Pre-step sees this step's input; the request hook after it applies the update.
-  const pending = new WeakMap<Session, { query: string; view?: string }>()
+  const pending = new WeakMap<Session, { query: string; view?: string; live: string }>()
 
-  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+  ctx.on('agent/pre-step', async ({ agent, turn, step, signal }, next) => {
     const decision = await next()
     if (decision.kind === 'reject') return decision
     const { session } = agent
     const query = currentQuery(session, decision.messages)
-    if (session.surface.nodes.some(seq => isView(session.eventAt(seq)))) {
-      pending.set(session, { query })
-      return decision
+    const messages = [...decision.messages]
+    let live = ''
+    if (method.live !== undefined) {
+      // The previous live copy becomes an empty system node, which derives no message.
+      for (const seq of session.surface.nodes.filter(seq => isLive(session.eventAt(seq)))) {
+        session.append('system/message', { turn, step, message: createSystemMessage('') }, pruneSpan(ctx, session, [seq]))
+      }
+      const text = fitTokens(ctx, method.live(io(session, signal), store.get(session), query), config.memory.liveTokens)
+      if (text !== '') messages.push(liveMessage(method.name, live = frameLive(text)))
     }
+    let first: string | undefined
     // The first view enters with this step's input, right after the system head.
-    const text = view(io(session, signal), query)
-    pending.set(session, { query, view: text })
-    return { ...decision, messages: [viewMessage(method.name, text), ...decision.messages] }
+    if (!session.surface.nodes.some(seq => isView(session.eventAt(seq)))) {
+      messages.unshift(viewMessage(method.name, first = view(io(session, signal), query)))
+    }
+    pending.set(session, { query, live, ...first === undefined ? {} : { view: first } })
+    return { ...decision, messages }
   }, { prepend: true })
 
   ctx.on('agent/request', async ({ agent, turn, step, signal }, next) => {
@@ -182,12 +204,13 @@ export function registerMemoryMode<S>(ctx: Context, config: ResolvedConfig, meth
       }
       if (state !== store.get(session)) store.set(session, state)
     }
-    const { query, view: firstView } = pending.get(session) ?? { query: currentQuery(session, []) }
+    const { query, view: firstView, live } = pending.get(session) ?? { query: currentQuery(session, []), live: '' }
     let text = firstView ?? ''
     if (evicted.length > 0) {
       // The view is re-rendered only with an eviction, so the prefix stays cacheable in between.
       text = view(memory, query)
-      replaceSpan(ctx, session, nodes.slice(viewAt, viewAt + 1 + evicted.length), viewMessage(method.name, text))
+      session.append('user/message', viewMessage(method.name, text),
+        pruneSpan(ctx, session, nodes.slice(viewAt, viewAt + 1 + evicted.length)))
     } else if (viewAt !== -1) {
       const old = session.eventAt(nodes[viewAt]!)
       text = old?.type === 'user/message' ? messageText(old.data) : ''
@@ -201,7 +224,7 @@ export function registerMemoryMode<S>(ctx: Context, config: ResolvedConfig, meth
       mode: method.name, turn, step,
       contextTokens: measurement.totalTokens,
       recentTokens: measurement.nodes.filter(node => recent.has(node.seq)).reduce((sum, node) => sum + node.tokens, 0),
-      evicted, view: text, state: method.dump?.(state) ?? state,
+      evicted, view: text, live, state: method.dump?.(state) ?? state,
     })
     return route
   }, { prepend: true })
@@ -230,8 +253,8 @@ export function evictionSpan(ctx: Context, session: Session, body: readonly Sess
   return body.slice(0, cut + 1)
 }
 
-/** Replace a contiguous surface span with one message, priced by a prune record as in reset.ts. */
-function replaceSpan(ctx: Context, session: Session, span: readonly SessionSeq[], message: UserMessage): void {
+/** Price a contiguous surface span with a prune record, as in reset.ts; append the replacement right after. */
+function pruneSpan(ctx: Context, session: Session, span: readonly SessionSeq[]) {
   const shadowed = new Set(span)
   const prune = session.append('compaction/prune', {
     shadowedRange: { start: span[0]!, end: span.at(-1)! },
@@ -239,17 +262,17 @@ function replaceSpan(ctx: Context, session: Session, span: readonly SessionSeq[]
     shadowedTokenCount: ctx.tokenMeter.measure(session).nodes
       .filter(node => shadowed.has(node.seq)).reduce((sum, node) => sum + node.heuristicTokens, 0),
   })
-  session.append('user/message', message, {
-    surfaceOp: { op: 'replace', startSeq: span[0]!, endSeq: span.at(-1)! },
+  return {
+    surfaceOp: { op: 'replace' as const, startSeq: span[0]!, endSeq: span.at(-1)! },
     sourceEventSeqs: [prune.seq, ...span],
-  })
+  }
 }
 
 function evictedItems(session: Session, seqs: readonly SessionSeq[]): EvictedItem[] {
   const tools = new Map<string, string>()
   return seqs.flatMap((seq): EvictedItem[] => {
     const event = session.eventAt(seq)
-    const message = event === undefined ? null : session.deriveEventMessage(event)
+    const message = event === undefined || isLive(event) ? null : session.deriveEventMessage(event)
     if (message === null) return []
     const text = messageText(message)
     if (message.role === 'assistant') {
@@ -282,7 +305,7 @@ function currentQuery(session: Session, incoming: readonly Message[]): string {
     if (snapshot !== undefined) recent.unshift(snapshot)
   }
   const messages = recent.flatMap(event => {
-    if (event === undefined || event.type === 'system/message' || isView(event)) return []
+    if (event === undefined || event.type === 'system/message' || isView(event) || isLive(event)) return []
     const message = session.deriveEventMessage(event)
     return message === null ? [] : [message]
   })
