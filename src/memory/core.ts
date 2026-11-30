@@ -5,7 +5,7 @@
  */
 import { z } from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
-import { createSystemMessage, createUserMessage, HarnessError, type LlmCallConfig, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createSystemMessage, createUserMessage, HarnessError, ReasoningEffortId, type LlmCallConfig, type Message, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import { appendPluginRecord, pluginRecordOf, type Session, type SessionEvent, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -151,7 +151,9 @@ export function registerMemoryMode<S>(ctx: Context, config: ResolvedConfig, meth
     contextTokens: () => ctx.tokenMeter.measure(session).totalTokens,
     llm(options) {
       if (route === undefined) throw new HarnessError('memory: model calls are only available in write', 'MEMORY_NO_ROUTE')
-      return callMemoryLlm(ctx, session, route, { maxTokens: config.memory.maxOutputTokens ?? undefined, ...options, signal })
+      const effort = config.memory.reasoningEffort
+      return callMemoryLlm(ctx, session, effort === 'inherit' || route.reasoningEffort === undefined ? route : { ...route, reasoningEffort: ReasoningEffortId(effort) },
+        { maxTokens: config.memory.maxOutputTokens ?? undefined, ...options, signal })
     },
   })
   const view = (io: MemoryIO, query: string) =>

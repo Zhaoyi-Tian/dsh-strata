@@ -119,6 +119,7 @@ memory:                  # window 等记忆模式共用
   liveTokens: 512        # 每步刷新、放在请求末尾的 <memory-live> 上限（方法提供 live 时）
   topK: 8                # 检索类方法每次取回的条数
   maxOutputTokens: null  # 记忆写入调用的输出上限；null 继承宿主输出预算
+  reasoningEffort: off   # 记忆写入调用的思考强度（同一模型）：inherit / off / low / high / max；模型不支持时忽略
 ```
 
 所有 `AtTokens` 都是**当前上下文已用 token 数的绝对阈值**，不是剩余量、比例或整局累计费用。

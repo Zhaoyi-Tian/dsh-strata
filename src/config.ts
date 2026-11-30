@@ -34,6 +34,11 @@ export const Config = z.object({
     liveTokens: integer(0).default(512),
     topK: integer(1).default(8),
     maxOutputTokens: limit(),
+    // Thinking effort of memory-write calls on the same model; 'inherit' uses the agent's route.
+    // Applied only when the route sets an effort (models without efforts are called unchanged).
+    // Off by default: the reproduced systems write memory with plain chat calls, and long thinking
+    // on extraction prompts can exhaust the output budget before any JSON is written.
+    reasoningEffort: z.union([z.const('inherit'), z.const('off'), z.const('low'), z.const('high'), z.const('max')]).default('off'),
   }).default({}),
   // Per-mode settings; each mode owns its own object.
   // No view, live or LLM writes: null gives the raw window the same total as the other modes,
