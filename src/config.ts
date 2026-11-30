@@ -6,9 +6,14 @@ import { SUMMARY } from './compaction/prompts.js'
 const integer = (minimum: number) => z.number().step(1).min(minimum).max(Number.MAX_SAFE_INTEGER)
 const limit = () => z.union([integer(1), z.const(null)])
 
+/** Every run mode; all but full, summary and notes share the memory core in src/memory. */
+export const MODES = ['notes', 'full', 'summary', 'window', 'mask', 'rag', 'mem0', 'zep', 'memgpt',
+  'genagent', 'amem', 'hipporag', 'cogmem'] as const
+export type Mode = typeof MODES[number]
+
 /** Plugin configuration validated by Cordis. */
 export const Config = z.object({
-  mode: z.union([z.const('notes'), z.const('full'), z.const('summary')]).default('notes'),
+  mode: z.union(MODES.map(mode => z.const(mode))).default('notes'),
   notes: z.object({
     remindAtTokens: integer(0).default(59392),
     checkpointAtTokens: integer(1).default(65536),
@@ -20,6 +25,24 @@ export const Config = z.object({
     maxOutputTokens: limit(),
   }).default({}),
   full: z.object({ stopAtTokens: limit() }).default({}),
+  // Shared by every memory mode: context = system + <memory> view + recent raw items + this step's input.
+  memory: z.object({
+    recentTokens: integer(1).default(8192),
+    viewTokens: integer(0).default(4096),
+    topK: integer(1).default(8),
+    maxOutputTokens: limit(),
+  }).default({}),
+  // Per-mode settings; each mode owns its own object.
+  window: z.object({}).default({}),
+  mask: z.object({}).default({}),
+  rag: z.object({}).default({}),
+  mem0: z.object({}).default({}),
+  zep: z.object({}).default({}),
+  memgpt: z.object({}).default({}),
+  genagent: z.object({}).default({}),
+  amem: z.object({}).default({}),
+  hipporag: z.object({}).default({}),
+  cogmem: z.object({ ablate: z.object({}).default({}) }).default({}),
   prompts: z.object({
     guidance: z.string().default(GUIDANCE),
     reminder: z.string().default(REMINDER),
@@ -36,6 +59,7 @@ export function resolveConfig({
   notes: { forceSwitchAtTokens = 81920, ...notes },
   summary: { compactAtTokens = 81920, maxOutputTokens = null },
   full: { stopAtTokens = null },
+  memory: { maxOutputTokens: memoryOutputTokens = null, ...memory },
   prompts: { fallback = FALLBACK, ...prompts }, ...config
 }: ReturnType<typeof Config>) {
   // Destructuring defaults preserve null; Schemastery's default() replaces it.
@@ -44,5 +68,6 @@ export function resolveConfig({
     throw new Error('notes requires remindAtTokens <= checkpointAtTokens < forceSwitchAtTokens')
   }
   return { ...config, notes: { ...notes, forceSwitchAtTokens },
-    summary: { compactAtTokens, maxOutputTokens }, full: { stopAtTokens }, prompts: { ...prompts, fallback } }
+    summary: { compactAtTokens, maxOutputTokens }, full: { stopAtTokens },
+    memory: { ...memory, maxOutputTokens: memoryOutputTokens }, prompts: { ...prompts, fallback } }
 }

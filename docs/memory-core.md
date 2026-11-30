@@ -1,0 +1,76 @@
+# 记忆模式开发说明
+
+`full`、`summary`、`notes` 之外的模式都由 [src/memory/core.ts](../src/memory/core.ts) 驱动，各模式只实现一个 `MemoryMethod`。所有方法共用同一个模型路由、同一套预算、同一个检索器和同一套日志，便于做通用的记忆方式比较。
+
+## 上下文形状
+
+```text
+系统提示 + <memory> 视图（≤ memory.viewTokens） + 最近原文（≤ memory.recentTokens） + 本步输入
+```
+
+每一步的流程：
+
+1. **`agent/pre-step`**：把「模型上次发言之后的新条目 + 本步输入」拼成 `query`（strata 里就是上一步的工具结果和当前画面）。会话里还没有视图时，把初始视图插在本步输入之前，即系统提示之后。
+2. **`agent/request`**（拿到本次路由后，本步输入提交前）：
+   - 视图之后的条目超过 `memory.recentTokens` 时，从最旧的开始移出：不拆开工具调用和结果，最新一条 assistant 消息及之后的内容不移出；放不下时尽量多移。
+   - 移出的条目（从旧到新）交给 `write(io, state, evicted)`，返回的新状态写成 `plugin:dsh-strata/memory-state` 记录。
+   - `render(io, state, query)` 生成视图文本，core 从末尾截到 `memory.viewTokens`，再包成 `<memory>…</memory>`。
+   - 有条目移出或视图变化时，用一次 surface replace 把「旧视图 + 移出的条目」换成新视图（先写 `compaction/prune` 记价，同 `src/window/reset.ts`）。视图始终只有一份，位置固定在系统提示之后。
+   - 追加 `plugin:dsh-strata/memory-dump`：`{ mode, turn, step, contextTokens, recentTokens, evicted, view, state }`，其中 `state` 是 `dump?.(state) ?? state`。每次请求一条（重试会多一条），用于区分「没记住」和「没想起」。
+3. 宿主提交本步输入；画面若被移出，宿主会重新注入当前画面。
+
+## 接口
+
+```ts
+interface EvictedItem {
+  seq: SessionSeq
+  role: 'user' | 'assistant' | 'tool'
+  text: string      // 不含思考；工具调用写成 name(arguments)
+  source?: string   // user 消息来源：'user'，或宿主注入的画面 'runtime-context'
+  tool?: string     // 工具结果对应的工具名
+}
+
+interface MemoryIO {
+  ctx: Context; session: Session; config: ResolvedConfig; signal: AbortSignal
+  tokens(text: string): number            // 启发式 token 数
+  contextTokens(): number                 // 当前上下文估算
+  llm(options: { system?: string; prompt: string; maxTokens?: number; tag: string }): Promise<string>
+}
+
+interface MemoryStore<S> { get(session: Session): S; set(session: Session, state: S): void }
+
+interface MemoryMethod<S> {
+  name: string
+  init(): S
+  write?(io: MemoryIO, state: S, evicted: readonly EvictedItem[]): Promise<S>
+  render(io: MemoryIO, state: S, query: string): string
+  tools?(store: MemoryStore<S>): ToolDefinition[]
+  dump?(state: S): unknown
+}
+```
+
+约定：
+
+- **状态是纯 JSON**（不用 Map、Set、undefined 字段），当作不可变值，改动时返回新对象。会话恢复靠重放 `memory-state` 记录，不要把状态放在闭包里。
+- **只有 `write` 能调模型**。`io.llm` 走 `callMemoryLlm`：使用 agent 当前路由（模型、思考强度相同），`purpose: 'memory-write'`，请求和返回流分别记为 `plugin:dsh-strata/memory-request` / `memory-response`，`tag` 标明是哪一步（如 `extract`、`update`、`reflect`）。`maxTokens` 默认取 `memory.maxOutputTokens`，再退回路由的输出预算。调用失败会抛错并结束本轮，需要容错的方法自己捕获。
+- **`render` 是同步的纯函数**，按重要程度排列内容：超出 `viewTokens` 时从末尾截断。
+- **工具**通过 `store.get/set` 读写状态，`set` 立即生效，下一次请求的视图就会反映。会话用 `sessionFor(exec)`（`src/tools.ts`）取得。
+- 模型输出的 JSON 用 `parseJsonBlock(text)`（`src/memory/llm.ts`）解析，解析不了返回 `undefined`。
+- 需要检索的方法统一用 `src/memory/retrieve.ts` 的 BM25（中文字二元组 + ASCII 词）：`Bm25Index.from(entries)`、`add`、`remove`、`search(query, memory.topK)`。索引不进状态，每次从状态重建即可。
+
+## 新增一个模式
+
+1. 在 `src/memory/<mode>.ts` 里实现方法，并把占位的 `register<Mode>Mode` 换成：
+
+   ```ts
+   export function registerMem0Mode(ctx: Context, config: ResolvedConfig): void {
+     registerMemoryMode(ctx, config, mem0Method(ctx, config))
+   }
+   ```
+
+   需要额外能力时可以在这里多注册，例如 memgpt 复用历史工具。注意 `registerHistory` 依赖 notes 的 `contextWindow` 投影，复用前要处理这一点。
+2. 本模式的配置字段只加在 `src/config.ts` 里自己的子对象（如 `mem0: z.object({ … })`），不要改动 `memory` 共用段和其他模式的子对象。`registry.ts` 和 `index.ts` 不需要改。
+3. 测试放在 `tests/memory/<mode>.spec.ts`，参照 `tests/memory/core.spec.ts`，辅助函数在 `tests/memory/harness.ts`：`game()` 模拟 strata 的单工具循环和画面注入，`routed()` 把 memory-write 调用和 agent 调用分开应答，`dumps()` 读快照，`views()` 取每次请求里的视图。至少覆盖写入、视图和预算。
+4. 在 README 的模式表里加一行。
+
+`window` 是最小参考实现（不写入，视图为空），见 [src/memory/window.ts](../src/memory/window.ts)。

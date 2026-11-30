@@ -24,6 +24,9 @@ pnpm exec dsh --profile headless --patch ./full.yml "任务内容"
 | `notes`（默认） | 模型写笔记、查历史并换窗 | 10 个笔记、历史和窗口工具 |
 | `full` | 保留全部历史，达到 `full.stopAtTokens` 时结束；`null` 时由 API 容量限制 | 无，使用宿主的任务工具 |
 | `summary` | 当前全部历史做一次摘要，再用摘要替换历史 | 无，使用宿主的任务工具 |
+| `window` | 只保留最近 `memory.recentTokens` 的原文，更早的条目移出上下文 | 无 |
+
+`window` 及之后加入的记忆模式共用 [src/memory/core.ts](src/memory/core.ts)：上下文 = 系统提示 + 一个 `<memory>` 视图（≤ `memory.viewTokens`）+ 最近原文（≤ `memory.recentTokens`）+ 本步输入。移出窗口的条目交给各方法写入记忆，开发说明见 [docs/memory-core.md](docs/memory-core.md)。
 
 每种模式新建运行与会话；恢复旧会话时沿用原模式。模式切换不会还原旧会话已经被摘要或清掉的上下文。`new_context` 只在 `notes` 模式内换窗，不改变运行模式。
 
@@ -100,6 +103,11 @@ summary:
   maxOutputTokens: null
 full:
   stopAtTokens: null
+memory:                  # window 等记忆模式共用
+  recentTokens: 8192     # 最近原文的预算，超出后从最旧的条目开始移出
+  viewTokens: 4096       # <memory> 视图上限
+  topK: 8                # 检索类方法每次取回的条数
+  maxOutputTokens: null  # 记忆写入调用的输出上限；null 继承宿主输出预算
 ```
 
 所有 `AtTokens` 都是**当前上下文已用 token 数的绝对阈值**，不是剩余量、比例或整局累计费用。
@@ -138,6 +146,7 @@ agent/pre-step → agent/request → 提交本步输入与当前画面 → 模�
   `new_context` 成功返回后，窗口状态记下换窗请求，下一次 `pre-step` 再替换上下文，因此工具调用与结果会先完整落盘。
 - **summary**：在 `request` 拿到模型路由后压缩已有历史，随后由宿主追加本步输入。实现见 [src/compaction/index.ts](src/compaction/index.ts)。
 - **full**：在 `request` 检查可选的停止阈值；不替换上下文。
+- **记忆模式**：`pre-step` 记下本步输入作为检索查询，首步插入 `<memory>` 视图；`request` 拿到模型路由后移出超预算的旧条目、调用方法写入、原位更新视图，并追加 `memory-dump` 快照。见 [docs/memory-core.md](docs/memory-core.md)。
 
 窗口和笔记状态从 Session 事件推导，原始历史交给宿主查询服务。记忆工具的使用说明由 notes 模式提供；任务提示词由宿主提供。
 
