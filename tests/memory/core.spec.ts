@@ -24,7 +24,7 @@ describe('memory config and registry', () => {
     expect(Object.keys(REGISTRY).sort()).toEqual([...MODES].sort())
   })
 
-  it.each(['mask', 'rag', 'mem0', 'zep', 'memgpt', 'genagent', 'amem', 'hipporag', 'cogmem'] as const)(
+  it.each(['rag', 'mem0', 'zep', 'memgpt', 'genagent', 'amem', 'hipporag', 'cogmem'] as const)(
     'reports %s as not implemented yet', async mode => {
       const { ctx } = await harness([], { mode: 'full' })
       try {
@@ -36,7 +36,7 @@ describe('memory config and registry', () => {
 describe('memory core in AgentLoop', () => {
   it('window mode keeps recent items under budget with one view per request', async () => {
     const recentTokens = 400
-    const { ctx, agent, adapter } = await game(steps(8), { mode: 'window', memory: { recentTokens } })
+    const { ctx, agent, adapter } = await game(steps(8), { mode: 'window', window: { recentTokens } })
     try {
       await send(agent, 'start the game')
       expect(adapter.requests).toHaveLength(9)

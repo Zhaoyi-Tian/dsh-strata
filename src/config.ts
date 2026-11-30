@@ -36,8 +36,11 @@ export const Config = z.object({
     maxOutputTokens: limit(),
   }).default({}),
   // Per-mode settings; each mode owns its own object.
-  window: z.object({}).default({}),
-  mask: z.object({}).default({}),
+  // No view, live or LLM writes: null gives the raw window the same total as the other modes,
+  // memory.recentTokens + viewTokens + liveTokens; evictToTokens scales by the same ratio.
+  window: z.object({ recentTokens: limit() }).default({}),
+  // null is that total minus memory.viewTokens, which caps the masked-action list in the view.
+  mask: z.object({ recentTokens: limit() }).default({}),
   rag: z.object({}).default({}),
   mem0: z.object({}).default({}),
   zep: z.object({}).default({}),
