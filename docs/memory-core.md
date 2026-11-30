@@ -45,7 +45,7 @@ interface MemoryStore<S> { get(session: Session): S; set(session: Session, state
 interface MemoryMethod<S> {
   name: string
   init(): S
-  write?(io: MemoryIO, state: S, evicted: readonly EvictedItem[]): Promise<S>
+  write?(io: MemoryIO, state: S, evicted: readonly EvictedItem[], query: string): Promise<S>  // query 与随后 render 收到的相同
   render(io: MemoryIO, state: S, query: string): string
   live?(io: MemoryIO, state: S, query: string): string
   tools?(store: MemoryStore<S>): ToolDefinition[]

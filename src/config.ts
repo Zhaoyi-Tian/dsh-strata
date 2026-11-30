@@ -41,7 +41,10 @@ export const Config = z.object({
   window: z.object({ recentTokens: limit() }).default({}),
   // null is that total minus memory.viewTokens, which caps the masked-action list in the view.
   mask: z.object({ recentTokens: limit() }).default({}),
-  rag: z.object({}).default({}),
+  rag: z.object({
+    chunkMaxChars: integer(1).default(600),
+    queryChars: integer(1).default(400),
+  }).default({}),
   mem0: z.object({}).default({}),
   zep: z.object({}).default({}),
   // MemGPT / Letta. Eviction goes down to memory.evictToTokens (half by default, the paper's 50%).
@@ -54,9 +57,41 @@ export const Config = z.object({
     recursiveSummary: z.boolean().default(true),
     summaryCharLimit: integer(1).default(200),
   }).default({}),
-  genagent: z.object({}).default({}),
+  genagent: z.object({
+    topK: integer(1).default(10),
+    // Paper weights; the reference code uses recency 0.5, relevance 3, importance 2.
+    weights: z.object({
+      recency: z.number().min(0).default(1),
+      relevance: z.number().min(0).default(1),
+      importance: z.number().min(0).default(1),
+    }).default({}),
+    // 0.995 per game hour, per day; decayPerStep applies when no day is known.
+    decayPerDay: z.number().min(0).max(1).default(0.887),
+    decayPerStep: z.number().min(0).max(1).default(0.995),
+    importanceThreshold: integer(1).default(150),
+    // Statements for questions: the latest n nodes (paper), or 'since' the last reflection (code).
+    reflectWindow: z.union([integer(1), z.const('since')]).default(100),
+    questions: integer(1).default(3),
+    insightsPerQuestion: integer(1).default(5),
+    retrievePerQuestion: integer(1).default(30),
+    // Thoughts expire after this many days (code: 30); 0 keeps them forever (paper).
+    thoughtExpireDays: integer(0).default(0),
+    queryChars: integer(1).default(400),
+  }).default({}),
   amem: z.object({}).default({}),
-  hipporag: z.object({}).default({}),
+  hipporag: z.object({
+    synonymTau: z.number().min(0).max(1).default(0.8),
+    damping: z.number().min(0).max(1).default(0.5),
+    linkTopK: integer(1).default(5),
+    pprMaxIter: integer(1).default(50),
+    pprTol: z.number().min(0).default(1e-6),
+    topK: integer(1).default(5),
+    // > 0 adds passage nodes and BM25 passage seeds as in HippoRAG 2 (0.05 there).
+    passageNodeWeight: z.number().min(0).default(0),
+    // Query entities by substring match, or by an LLM NER call made at eviction (v1).
+    queryNer: z.union([z.const('match'), z.const('llm')]).default('match'),
+    queryChars: integer(1).default(400),
+  }).default({}),
   cogmem: z.object({ ablate: z.object({}).default({}) }).default({}),
   prompts: z.object({
     guidance: z.string().default(GUIDANCE),

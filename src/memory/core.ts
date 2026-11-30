@@ -51,8 +51,8 @@ export interface MemoryStore<S> {
 export interface MemoryMethod<S> {
   name: string
   init(): S
-  /** Receives items evicted from the recent window, oldest first. */
-  write?(io: MemoryIO, state: S, evicted: readonly EvictedItem[]): Promise<S>
+  /** Receives items evicted from the recent window, oldest first, and the query the following render gets. */
+  write?(io: MemoryIO, state: S, evicted: readonly EvictedItem[], query: string): Promise<S>
   /**
    * View text for the current query (new items since the model last spoke); cut to memory.viewTokens from the end.
    * Called on the first step and on each eviction only; the view stays byte-identical in between.
@@ -195,16 +195,16 @@ export function registerMemoryMode<S>(ctx: Context, config: ResolvedConfig, meth
     const viewAt = nodes.findIndex(seq => isView(session.eventAt(seq)))
     const evicted = viewAt === -1 ? []
       : evictionSpan(ctx, session, nodes.slice(viewAt + 1), config.memory.recentTokens, config.memory.evictToTokens)
+    const { query, view: firstView, live } = pending.get(session) ?? { query: currentQuery(session, []), live: '' }
     if (evicted.length > 0 && method.write !== undefined) {
       const generation = session.surface.contentGeneration
-      const state = await method.write(memory, store.get(session), evictedItems(session, evicted))
+      const state = await method.write(memory, store.get(session), evictedItems(session, evicted), query)
       signal.throwIfAborted()
       if (session.surface.contentGeneration !== generation || session.surface.nodes.length !== nodes.length) {
         throw new HarnessError('memory: history changed during the write; preserving it', 'MEMORY_HISTORY_CHANGED')
       }
       if (state !== store.get(session)) store.set(session, state)
     }
-    const { query, view: firstView, live } = pending.get(session) ?? { query: currentQuery(session, []), live: '' }
     let text = firstView ?? ''
     if (evicted.length > 0) {
       // The view is re-rendered only with an eviction, so the prefix stays cacheable in between.
