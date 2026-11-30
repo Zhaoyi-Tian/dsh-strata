@@ -19,12 +19,12 @@ describe('memory config and registry', () => {
     expect(settings({ memory: { recentTokens: 1000, evictToTokens: 0 } }).memory.evictToTokens).toBe(0)
     expect(() => settings({ memory: { recentTokens: 1000, evictToTokens: 1000 } })).toThrow('evictToTokens < recentTokens')
     expect(settings({ memory: { maxOutputTokens: null } }).memory.maxOutputTokens).toBeNull()
-    expect(settings({ mode: 'cogmem' }).cogmem).toEqual({ ablate: {} })
+    expect(settings({ mode: 'cogmem' }).cogmem.ablate).toEqual({ goals: true, source: true, time: true, belief: true, consolidate: true, beliefMode: 'tool' })
     expect(() => Config({ memory: { recentTokens: 0 } })).toThrow()
     expect(Object.keys(REGISTRY).sort()).toEqual([...MODES].sort())
   })
 
-  it.each(['mask', 'rag', 'mem0', 'zep', 'memgpt', 'genagent', 'amem', 'hipporag', 'cogmem'] as const)(
+  it.each(['mask', 'rag', 'mem0', 'zep', 'memgpt', 'genagent', 'amem', 'hipporag'] as const)(
     'reports %s as not implemented yet', async mode => {
       const { ctx } = await harness([], { mode: 'full' })
       try {

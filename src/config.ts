@@ -45,7 +45,25 @@ export const Config = z.object({
   genagent: z.object({}).default({}),
   amem: z.object({}).default({}),
   hipporag: z.object({}).default({}),
-  cogmem: z.object({ ablate: z.object({}).default({}) }).default({}),
+  // CogMem v1 (docs/cogmem.md). Each ablate flag keeps its module when true; false removes it.
+  cogmem: z.object({
+    ablate: z.object({
+      goals: z.boolean().default(true),
+      source: z.boolean().default(true),
+      time: z.boolean().default(true),
+      belief: z.boolean().default(true),
+      consolidate: z.boolean().default(true),
+      // tool: belief verdicts on demand (and stale marks in the view); text: raw ages only, the model judges.
+      beliefMode: z.union([z.const('tool'), z.const('text')]).default('tool'),
+    }).default({}),
+    // A record is stale once its age exceeds staleFactor x the estimated change period.
+    staleFactor: z.number().min(0).default(1),
+    historyShown: integer(0).default(2),
+    maxEntities: integer(1).default(20),
+    existingInPrompt: integer(0).default(30),
+    // Game-day pattern in item and observation text; the first group is the day number.
+    dayPattern: z.string().default('第\\s*(\\d+)\\s*天'),
+  }).default({}),
   prompts: z.object({
     guidance: z.string().default(GUIDANCE),
     reminder: z.string().default(REMINDER),
