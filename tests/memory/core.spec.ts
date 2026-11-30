@@ -19,18 +19,10 @@ describe('memory config and registry', () => {
     expect(settings({ memory: { recentTokens: 1000, evictToTokens: 0 } }).memory.evictToTokens).toBe(0)
     expect(() => settings({ memory: { recentTokens: 1000, evictToTokens: 1000 } })).toThrow('evictToTokens < recentTokens')
     expect(settings({ memory: { maxOutputTokens: null } }).memory.maxOutputTokens).toBeNull()
-    expect(settings({ mode: 'cogmem' }).cogmem).toEqual({ ablate: {} })
+    expect(settings({ mode: 'cogmem' }).cogmem.ablate).toEqual({ goals: true, source: true, time: true, belief: true, consolidate: true, beliefMode: 'tool' })
     expect(() => Config({ memory: { recentTokens: 0 } })).toThrow()
     expect(Object.keys(REGISTRY).sort()).toEqual([...MODES].sort())
   })
-
-  it.each(['cogmem'] as const)(
-    'reports %s as not implemented yet', async mode => {
-      const { ctx } = await harness([], { mode: 'full' })
-      try {
-        expect(() => REGISTRY[mode](ctx, settings({ mode }))).toThrow(`mode ${mode} not implemented yet`)
-      } finally { await ctx.fiber.dispose() }
-    })
 })
 
 describe('memory core in AgentLoop', () => {
