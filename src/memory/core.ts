@@ -41,7 +41,7 @@ export interface MemoryIO {
   llm(options: Omit<MemoryLlmOptions, 'signal'>): Promise<string>
 }
 
-/** Session state access for method tools; set persists a new state as a plugin record. */
+/** Session state access for method tools; set persists a new state, which the view shows from the next eviction. */
 export interface MemoryStore<S> {
   get(session: Session): S
   set(session: Session, state: S): void
@@ -53,7 +53,10 @@ export interface MemoryMethod<S> {
   init(): S
   /** Receives items evicted from the recent window, oldest first. */
   write?(io: MemoryIO, state: S, evicted: readonly EvictedItem[]): Promise<S>
-  /** View text for the current query (new items since the model last spoke); cut to memory.viewTokens from the end. */
+  /**
+   * View text for the current query (new items since the model last spoke); cut to memory.viewTokens from the end.
+   * Called on the first step and on each eviction only; the view stays byte-identical in between.
+   */
   render(io: MemoryIO, state: S, query: string): string
   /** Model-facing tools; registered once with the plugin. */
   tools?(store: MemoryStore<S>): ToolDefinition[]
@@ -168,7 +171,8 @@ export function registerMemoryMode<S>(ctx: Context, config: ResolvedConfig, meth
     const memory = io(session, signal, route)
     const nodes = [...session.surface.nodes]
     const viewAt = nodes.findIndex(seq => isView(session.eventAt(seq)))
-    const evicted = viewAt === -1 ? [] : evictionSpan(ctx, session, nodes.slice(viewAt + 1), config.memory.recentTokens)
+    const evicted = viewAt === -1 ? []
+      : evictionSpan(ctx, session, nodes.slice(viewAt + 1), config.memory.recentTokens, config.memory.evictToTokens)
     if (evicted.length > 0 && method.write !== undefined) {
       const generation = session.surface.contentGeneration
       const state = await method.write(memory, store.get(session), evictedItems(session, evicted))
@@ -180,13 +184,13 @@ export function registerMemoryMode<S>(ctx: Context, config: ResolvedConfig, meth
     }
     const { query, view: firstView } = pending.get(session) ?? { query: currentQuery(session, []) }
     let text = firstView ?? ''
-    if (viewAt !== -1) {
-      const viewSeq = nodes[viewAt]!
+    if (evicted.length > 0) {
+      // The view is re-rendered only with an eviction, so the prefix stays cacheable in between.
       text = view(memory, query)
-      const old = session.eventAt(viewSeq)
-      if (evicted.length > 0 || old?.type !== 'user/message' || messageText(old.data) !== text) {
-        replaceSpan(ctx, session, nodes.slice(viewAt, viewAt + 1 + evicted.length), viewMessage(method.name, text))
-      }
+      replaceSpan(ctx, session, nodes.slice(viewAt, viewAt + 1 + evicted.length), viewMessage(method.name, text))
+    } else if (viewAt !== -1) {
+      const old = session.eventAt(nodes[viewAt]!)
+      text = old?.type === 'user/message' ? messageText(old.data) : ''
     }
     const measurement = ctx.tokenMeter.measure(session)
     const after = session.surface.nodes.findIndex(seq => isView(session.eventAt(seq)))
@@ -206,10 +210,12 @@ export function registerMemoryMode<S>(ctx: Context, config: ResolvedConfig, meth
 }
 
 /**
- * The oldest prefix of `body` to evict so the rest fits `budget`: never the newest assistant message
- * or anything after it, and only at a cut no unanswered tool call crosses. Best effort when nothing fits.
+ * Once `body` exceeds `budget`, the oldest prefix to evict so the rest fits `target` (hysteresis):
+ * never the newest assistant message or anything after it, and only at a cut no unanswered tool call
+ * crosses. Best effort when nothing fits.
  */
-export function evictionSpan(ctx: Context, session: Session, body: readonly SessionSeq[], budget: number): SessionSeq[] {
+export function evictionSpan(ctx: Context, session: Session, body: readonly SessionSeq[], budget: number,
+  target = budget): SessionSeq[] {
   const tokens = new Map(ctx.tokenMeter.measure(session).nodes.map(node => [node.seq, node.tokens]))
   let total = body.reduce((sum, seq) => sum + (tokens.get(seq) ?? 0), 0)
   const newest = body.findLastIndex(seq => session.eventAt(seq)?.type === 'assistant/message')
@@ -219,7 +225,7 @@ export function evictionSpan(ctx: Context, session: Session, body: readonly Sess
     total -= tokens.get(body[i]!) ?? 0
     if (!toolPairingBalancedAfter(session, body[i]!)) continue
     cut = i
-    if (total <= budget) break
+    if (total <= target) break
   }
   return body.slice(0, cut + 1)
 }

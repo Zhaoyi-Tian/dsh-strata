@@ -14,7 +14,10 @@ import { agentRequests, balanced, dumps, FILLER, game, harness, routed, send, se
 describe('memory config and registry', () => {
   it('adds the memory modes with shared and per-mode defaults', () => {
     for (const mode of MODES) expect(Config({ mode }).mode).toBe(mode)
-    expect(settings({}).memory).toEqual({ recentTokens: 8192, viewTokens: 4096, topK: 8, maxOutputTokens: null })
+    expect(settings({}).memory).toEqual({ recentTokens: 8192, evictToTokens: 4096, viewTokens: 4096, topK: 8, maxOutputTokens: null })
+    expect(settings({ memory: { recentTokens: 1001 } }).memory.evictToTokens).toBe(500)
+    expect(settings({ memory: { recentTokens: 1000, evictToTokens: 0 } }).memory.evictToTokens).toBe(0)
+    expect(() => settings({ memory: { recentTokens: 1000, evictToTokens: 1000 } })).toThrow('evictToTokens < recentTokens')
     expect(settings({ memory: { maxOutputTokens: null } }).memory.maxOutputTokens).toBeNull()
     expect(settings({ mode: 'cogmem' }).cogmem).toEqual({ ablate: {} })
     expect(() => Config({ memory: { recentTokens: 0 } })).toThrow()
@@ -52,7 +55,16 @@ describe('memory core in AgentLoop', () => {
       const records = dumps(agent.session)
       expect(records).toHaveLength(9)
       expect(records.every(record => record.mode === 'window' && record.recentTokens <= recentTokens)).toBe(true)
-      expect(records.some(record => record.evicted.length > 0)).toBe(true)
+      // Hysteresis: each eviction goes down to evictToTokens (half), so evictions are spaced out.
+      const evictions = records.filter(record => record.evicted.length > 0)
+      expect(evictions.length).toBeGreaterThan(0)
+      expect(evictions.length).toBeLessThan(records.length - 4)
+      expect(evictions.every(record => record.recentTokens <= recentTokens / 2)).toBe(true)
+      // Between evictions every request extends the previous one, so the prompt prefix stays cacheable.
+      for (let i = 1; i < records.length; i += 1) {
+        const previous = adapter.requests[i - 1]!.messages
+        if (records[i]!.evicted.length === 0) expect(adapter.requests[i]!.messages.slice(0, previous.length)).toEqual(previous)
+      }
       expect(agent.session.snapshotEvents().filter(event => event.type === 'compaction/prune').length).toBeGreaterThan(0)
       // Native replay reconstructs the same surface.
       const restored = ctx.sessions.create(undefined, { seed: agent.session.snapshotEvents() })
@@ -99,6 +111,10 @@ describe('memory core in AgentLoop', () => {
       expect(evictionSpan(ctx, session, seqs.slice(0, 3), 1)).toEqual(seqs.slice(0, 1))
       expect(evictionSpan(ctx, session, seqs, 1_000_000)).toEqual([])
       expect(evictionSpan(ctx, session, seqs.slice(4), 1)).toEqual([])
+      // Over budget, eviction continues down to the target.
+      const total = ctx.tokenMeter.measure(session).nodes.reduce((sum, node) => sum + node.tokens, 0)
+      expect(evictionSpan(ctx, session, seqs, total - 1)).toEqual(seqs.slice(0, 1))
+      expect(evictionSpan(ctx, session, seqs, total - 1, 1)).toEqual(seqs.slice(0, 4))
     } finally { await ctx.fiber.dispose() }
   })
 
@@ -111,7 +127,7 @@ describe('memory core in AgentLoop', () => {
         const reply = parseJsonBlock(await io.llm({ system: 'extract', prompt: evicted.map(item => `${item.role}:${item.tool ?? item.source ?? ''}:${item.text}`).join('\n'), tag: 'extract' }))
         return { ...state, facts: [...state.facts, ...(reply as { facts: string[] }).facts] }
       },
-      render: (_io, state, query) => [...state.pinned, ...state.facts, ...query.includes('NEEDLE') ? ['query-seen'] : []].join('\n'),
+      render: (_io, state, query) => { queries.push(query); return [...state.pinned, ...state.facts].join('\n') },
       tools: store => [defineTool({
         name: 'pin', description: 'pin', parameters: { text: { type: 'string', required: true } }, output: TEXT_OUTPUT,
         async execute({ text }, exec) {
@@ -124,7 +140,8 @@ describe('memory core in AgentLoop', () => {
     }
     let writes = 0
     const prompts: string[] = []
-    const agentScript = [...steps(6).slice(0, 6), toolCallResponse('p', 'pin', { text: 'PINNED' }), textResponse('done')]
+    const queries: string[] = []
+    const agentScript = [toolCallResponse('p', 'pin', { text: 'PINNED' }), ...steps(8)]
     const { ctx, agent, adapter } = await game(routed(agentScript, request => {
       prompts.push(text(request.messages.at(-1)!))
       expect(request.tools).toBeUndefined()
@@ -142,7 +159,9 @@ describe('memory core in AgentLoop', () => {
       const last = text(views(requests.at(-1)!)[0]!)
       expect(last).toContain('PINNED')
       expect(last).toContain('FACT-0')
-      expect(requests.some(request => text(views(request)[0]!).includes('query-seen'))).toBe(true)
+      // Rendered on the first step and on each eviction, with the latest tool result and observation as query.
+      expect(queries.length).toBe(1 + writes)
+      expect(queries.slice(1).every(query => /RESULT-\d/.test(query) && /observation \d/.test(query))).toBe(true)
       for (const request of requests) expect(views(request)).toHaveLength(1)
       const events = agent.session.snapshotEvents()
       expect(events.filter(event => event.type === 'plugin:dsh-strata/memory-request')).toHaveLength(writes)
@@ -155,7 +174,7 @@ describe('memory core in AgentLoop', () => {
     } finally { await ctx.fiber.dispose() }
   })
 
-  it('updates the view in place when only the state changed', async () => {
+  it('keeps the view byte-identical until the next eviction, even when tools change the state', async () => {
     const method: MemoryMethod<number> = {
       name: 'counter', init: () => 0, render: (_io, state) => `count ${state}`,
       tools: store => [defineTool({
@@ -163,14 +182,16 @@ describe('memory core in AgentLoop', () => {
         async execute(_args, exec) { store.set(sessionFor(exec), store.get(sessionFor(exec)) + 1); return 'ok' },
       })],
     }
-    const { ctx, agent, adapter } = await harness([toolCallResponse('a', 'bump', {}), toolCallResponse('b', 'bump', {}), textResponse('done')], { mode: 'full' })
+    const { ctx, agent, adapter } = await game([toolCallResponse('a', 'bump', {}), toolCallResponse('b', 'bump', {}), ...steps(6)], { mode: 'full' })
     try {
-      await withMethod(ctx, method)
+      await withMethod(ctx, method, { memory: { recentTokens: 400 } })
       await send(agent, 'go')
-      expect(adapter.requests.map(request => views(request).map(text))).toEqual([
-        ['<memory>\ncount 0\n</memory>'], ['<memory>\ncount 1\n</memory>'], ['<memory>\ncount 2\n</memory>'],
-      ])
-      expect(JSON.stringify(adapter.requests.at(-1)!.messages)).toContain('go')
+      const shown = adapter.requests.map(request => text(views(request)[0]!))
+      const first = dumps(agent.session).findIndex(record => record.evicted.length > 0)
+      expect(first).toBeGreaterThan(2)
+      expect(shown.slice(0, first)).toEqual(Array(first).fill('<memory>\ncount 0\n</memory>'))
+      expect(shown.slice(first).every(view => view === '<memory>\ncount 2\n</memory>')).toBe(true)
+      expect(dumps(agent.session).map(record => record.view)).toEqual(shown)
     } finally { await ctx.fiber.dispose() }
   })
 

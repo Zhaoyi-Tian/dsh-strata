@@ -28,6 +28,8 @@ export const Config = z.object({
   // Shared by every memory mode: context = system + <memory> view + recent raw items + this step's input.
   memory: z.object({
     recentTokens: integer(1).default(8192),
+    // Evict down to this once recentTokens is exceeded; null is half of recentTokens.
+    evictToTokens: z.union([integer(0), z.const(null)]),
     viewTokens: integer(0).default(4096),
     topK: integer(1).default(8),
     maxOutputTokens: limit(),
@@ -59,7 +61,7 @@ export function resolveConfig({
   notes: { forceSwitchAtTokens = 81920, ...notes },
   summary: { compactAtTokens = 81920, maxOutputTokens = null },
   full: { stopAtTokens = null },
-  memory: { maxOutputTokens: memoryOutputTokens = null, ...memory },
+  memory: { maxOutputTokens: memoryOutputTokens = null, evictToTokens = null, ...memory },
   prompts: { fallback = FALLBACK, ...prompts }, ...config
 }: ReturnType<typeof Config>) {
   // Destructuring defaults preserve null; Schemastery's default() replaces it.
@@ -67,7 +69,9 @@ export function resolveConfig({
     || (forceSwitchAtTokens !== null && notes.checkpointAtTokens >= forceSwitchAtTokens)) {
     throw new Error('notes requires remindAtTokens <= checkpointAtTokens < forceSwitchAtTokens')
   }
+  const evictTo = evictToTokens ?? Math.floor(memory.recentTokens / 2)
+  if (evictTo >= memory.recentTokens) throw new Error('memory requires evictToTokens < recentTokens')
   return { ...config, notes: { ...notes, forceSwitchAtTokens },
     summary: { compactAtTokens, maxOutputTokens }, full: { stopAtTokens },
-    memory: { ...memory, maxOutputTokens: memoryOutputTokens }, prompts: { ...prompts, fallback } }
+    memory: { ...memory, evictToTokens: evictTo, maxOutputTokens: memoryOutputTokens }, prompts: { ...prompts, fallback } }
 }

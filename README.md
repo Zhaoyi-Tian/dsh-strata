@@ -105,6 +105,7 @@ full:
   stopAtTokens: null
 memory:                  # window 等记忆模式共用
   recentTokens: 8192     # 最近原文的预算，超出后从最旧的条目开始移出
+  evictToTokens: null    # 每次移出到这个量为止；null 为 recentTokens 的一半，须小于 recentTokens
   viewTokens: 4096       # <memory> 视图上限
   topK: 8                # 检索类方法每次取回的条数
   maxOutputTokens: null  # 记忆写入调用的输出上限；null 继承宿主输出预算
@@ -146,7 +147,7 @@ agent/pre-step → agent/request → 提交本步输入与当前画面 → 模�
   `new_context` 成功返回后，窗口状态记下换窗请求，下一次 `pre-step` 再替换上下文，因此工具调用与结果会先完整落盘。
 - **summary**：在 `request` 拿到模型路由后压缩已有历史，随后由宿主追加本步输入。实现见 [src/compaction/index.ts](src/compaction/index.ts)。
 - **full**：在 `request` 检查可选的停止阈值；不替换上下文。
-- **记忆模式**：`pre-step` 记下本步输入作为检索查询，首步插入 `<memory>` 视图；`request` 拿到模型路由后移出超预算的旧条目、调用方法写入、原位更新视图，并追加 `memory-dump` 快照。见 [docs/memory-core.md](docs/memory-core.md)。
+- **记忆模式**：`pre-step` 记下本步输入作为检索查询，首步插入 `<memory>` 视图；`request` 拿到模型路由后，超预算时把旧条目移出到 `evictToTokens`、调用方法写入、原位更新视图；没有移出时视图不变，前缀可缓存。每次请求追加 `memory-dump` 快照。见 [docs/memory-core.md](docs/memory-core.md)。
 
 窗口和笔记状态从 Session 事件推导，原始历史交给宿主查询服务。记忆工具的使用说明由 notes 模式提供；任务提示词由宿主提供。
 
