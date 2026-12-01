@@ -1,14 +1,17 @@
 /** Context policies use absolute consumed-token thresholds; generation belongs to the host. */
 import z from '@deepseek-ai/schemastery'
 import { GUIDANCE, REMINDER, FALLBACK } from './window/prompts.js'
-import { SUMMARY } from './compaction/prompts.js'
+import { SUMMARY, STATE } from './compaction/prompts.js'
 
 const integer = (minimum: number) => z.number().step(1).min(minimum).max(Number.MAX_SAFE_INTEGER)
 const limit = () => z.union([integer(1), z.const(null)])
 
 /** Plugin configuration validated by Cordis. */
 export const Config = z.object({
-  mode: z.union([z.const('notes'), z.const('full'), z.const('summary')]).default('notes'),
+  mode: z.union([
+    z.const('notes'), z.const('full'), z.const('summary'),
+    z.const('reset'), z.const('state'), z.const('rag'),
+  ]).default('notes'),
   notes: z.object({
     remindAtTokens: integer(0).default(59392),
     checkpointAtTokens: integer(1).default(65536),
@@ -19,12 +22,25 @@ export const Config = z.object({
     compactAtTokens: limit(),
     maxOutputTokens: limit(),
   }).default({}),
+  state: z.object({
+    compactAtTokens: limit(),
+    maxOutputTokens: limit(),
+  }).default({}),
+  reset: z.object({
+    resetAtTokens: limit(),
+  }).default({}),
+  rag: z.object({
+    resetAtTokens: limit(),
+    topK: integer(1).default(8),
+    maxRecallTokens: integer(1).default(2048),
+  }).default({}),
   full: z.object({ stopAtTokens: limit() }).default({}),
   prompts: z.object({
     guidance: z.string().default(GUIDANCE),
     reminder: z.string().default(REMINDER),
     fallback: z.union([z.string(), z.const(null)]),
     summary: z.string().default(SUMMARY),
+    state: z.string().default(STATE),
   }).default({}),
 }).default({})
 
@@ -35,6 +51,9 @@ export type ResolvedConfig = ReturnType<typeof resolveConfig>
 export function resolveConfig({
   notes: { forceSwitchAtTokens = 81920, ...notes },
   summary: { compactAtTokens = 81920, maxOutputTokens = null },
+  state: { compactAtTokens: stateCompactAtTokens = 81920, maxOutputTokens: stateMaxOutputTokens = null },
+  reset: { resetAtTokens = 81920 },
+  rag: { resetAtTokens: ragResetAtTokens = 81920, ...rag },
   full: { stopAtTokens = null },
   prompts: { fallback = FALLBACK, ...prompts }, ...config
 }: ReturnType<typeof Config>) {
@@ -43,6 +62,14 @@ export function resolveConfig({
     || (forceSwitchAtTokens !== null && notes.checkpointAtTokens >= forceSwitchAtTokens)) {
     throw new Error('notes requires remindAtTokens <= checkpointAtTokens < forceSwitchAtTokens')
   }
-  return { ...config, notes: { ...notes, forceSwitchAtTokens },
-    summary: { compactAtTokens, maxOutputTokens }, full: { stopAtTokens }, prompts: { ...prompts, fallback } }
+  return {
+    ...config,
+    notes: { ...notes, forceSwitchAtTokens },
+    summary: { compactAtTokens, maxOutputTokens },
+    state: { compactAtTokens: stateCompactAtTokens, maxOutputTokens: stateMaxOutputTokens },
+    reset: { resetAtTokens },
+    rag: { ...rag, resetAtTokens: ragResetAtTokens },
+    full: { stopAtTokens },
+    prompts: { ...prompts, fallback },
+  }
 }

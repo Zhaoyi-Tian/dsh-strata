@@ -1,4 +1,4 @@
-/** All current history -> one summary call -> one surface replacement. */
+/** All current history -> one model replacement call -> one surface replacement. */
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { CompactionId, compactCheckpointSource, toolPairingBalancedAfter, toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
@@ -7,7 +7,7 @@ import { appendPluginRecord, type Session } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-agent'
 import type { ResolvedConfig } from '../config.js'
 import { requestTokens } from '../tokens.js'
-import { frameSummary } from './prompts.js'
+import { frameState, frameSummary } from './prompts.js'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface LlmRequestPurposeMap { compaction: true }
@@ -21,17 +21,49 @@ declare module '@deepseek-ai/dsh-session/types' {
   }
 }
 
+interface ReplacementSpec {
+  readonly label: 'summary' | 'state'
+  readonly codePrefix: 'SUMMARY' | 'STATE'
+  readonly compactAtTokens: number | null
+  readonly maxOutputTokens: number | null
+  readonly prompt: string
+  readonly frame: (text: string) => string
+}
+
 /** Run before the loop appends this step's new input; an error ends the turn without retrying. */
 export function registerCompaction(ctx: Context, config: ResolvedConfig): void {
+  registerReplacement(ctx, {
+    label: 'summary',
+    codePrefix: 'SUMMARY',
+    compactAtTokens: config.summary.compactAtTokens,
+    maxOutputTokens: config.summary.maxOutputTokens,
+    prompt: config.prompts.summary,
+    frame: frameSummary,
+  })
+}
+
+/** Structured persistent state & observation ledger at window boundaries. */
+export function registerState(ctx: Context, config: ResolvedConfig): void {
+  registerReplacement(ctx, {
+    label: 'state',
+    codePrefix: 'STATE',
+    compactAtTokens: config.state.compactAtTokens,
+    maxOutputTokens: config.state.maxOutputTokens,
+    prompt: config.prompts.state,
+    frame: frameState,
+  })
+}
+
+function registerReplacement(ctx: Context, spec: ReplacementSpec): void {
   ctx.on('agent/request', async ({ agent, turn, signal }, next) => {
     const route = await next()
-    await compactIfNeeded(ctx, agent.session, turn, route, config, signal)
+    await compactIfNeeded(ctx, agent.session, turn, route, spec, signal)
     return route
   }, { prepend: true })
 }
 
 async function compactIfNeeded(ctx: Context, session: Session, turn: number, route: LlmCallConfig,
-  config: ResolvedConfig, signal: AbortSignal): Promise<void> {
+  spec: ReplacementSpec, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
   const nodes = [...session.surface.nodes]
   const body = session.eventAt(nodes[0]!)?.type === 'system/message' ? nodes.slice(1) : nodes
@@ -40,19 +72,19 @@ async function compactIfNeeded(ctx: Context, session: Session, turn: number, rou
   if (start === undefined || end === undefined) return
   const info = await ctx.llm.resolveModelInfo(route.provider, route.model, signal)
   signal.throwIfAborted()
-  // No extra headroom policy: reserve only the configured summary output.
-  const maxOutputTokens = config.summary.maxOutputTokens ?? route.maxTokens ?? info.defaultMaxTokens
+  // No extra headroom policy: reserve only the configured replacement output.
+  const maxOutputTokens = spec.maxOutputTokens ?? route.maxTokens ?? info.defaultMaxTokens
   if (maxOutputTokens === undefined) {
-    throw new HarnessError('summary: configure the host model output budget or summary.maxOutputTokens', 'SUMMARY_BUDGET_INVALID')
+    throw new HarnessError(`${spec.label}: configure the host model output budget or ${spec.label}.maxOutputTokens`, `${spec.codePrefix}_BUDGET_INVALID`)
   }
-  const threshold = Math.min(config.summary.compactAtTokens ?? Infinity,
+  const threshold = Math.min(spec.compactAtTokens ?? Infinity,
     (info.context?.contextWindow ?? Infinity) - maxOutputTokens)
   if (!Number.isFinite(threshold) || threshold <= 0) {
-    throw new HarnessError('summary: no usable context threshold; configure summary.compactAtTokens or the model capacity', 'SUMMARY_BUDGET_INVALID')
+    throw new HarnessError(`${spec.label}: no usable context threshold; configure ${spec.label}.compactAtTokens or the model capacity`, `${spec.codePrefix}_BUDGET_INVALID`)
   }
   if (requestTokens(ctx, session) < threshold) return
   if (!toolPairingBalancedBefore(session, start) || !toolPairingBalancedAfter(session, end)) {
-    throw new HarnessError('summary: cannot replace history with unanswered tool calls', 'SUMMARY_PAIRING')
+    throw new HarnessError(`${spec.label}: cannot replace history with unanswered tool calls`, `${spec.codePrefix}_PAIRING`)
   }
   const generation = session.surface.contentGeneration
   const bodySet = new Set(body)
@@ -65,7 +97,7 @@ async function compactIfNeeded(ctx: Context, session: Session, turn: number, rou
   const request: Omit<GenerateOptions, 'signal'> = {
     ...controls,
     maxTokens: maxOutputTokens,
-    messages: [...session.deriveMessages(), { role: 'user', content: [{ type: 'text', text: config.prompts.summary }] }],
+    messages: [...session.deriveMessages(), { role: 'user', content: [{ type: 'text', text: spec.prompt }] }],
     ...tools === undefined ? {} : { tools: [...tools] },
     toolHistory: session.toolHistory(),
     sessionId: session.id,
@@ -88,28 +120,28 @@ async function compactIfNeeded(ctx: Context, session: Session, turn: number, rou
     signal.throwIfAborted()
     const finish = stream.findLast(chunk => chunk.type === 'finish')?.reason
     if (finish?.kind === 'error' || finish?.kind === 'aborted') {
-      throw new HarnessError(`summary: ${finish.failure.message}`, finish.failure.code)
+      throw new HarnessError(`${spec.label}: ${finish.failure.message}`, finish.failure.code)
     }
     if (finish?.kind !== 'stop') {
-      throw new HarnessError(`summary: incomplete response (${finish?.kind ?? 'missing finish'})`, 'SUMMARY_INCOMPLETE')
+      throw new HarnessError(`${spec.label}: incomplete response (${finish?.kind ?? 'missing finish'})`, `${spec.codePrefix}_INCOMPLETE`)
     }
     const rawOutput = assembler.blocks()
     if (rawOutput.some(block => block.type !== 'text' && block.type !== 'reasoning')) {
-      throw new HarnessError('summary: expected text, received tool calls or other content', 'SUMMARY_INVALID_OUTPUT')
+      throw new HarnessError(`${spec.label}: expected text, received tool calls or other content`, `${spec.codePrefix}_INVALID_OUTPUT`)
     }
     const summary = rawOutput.filter(block => block.type === 'text')
     const text = summary.map(block => block.text).join('\n')
-    if (text.trim().length === 0) throw new HarnessError('summary: empty response', 'SUMMARY_EMPTY')
+    if (text.trim().length === 0) throw new HarnessError(`${spec.label}: empty response`, `${spec.codePrefix}_EMPTY`)
     // A rewrite changes contentGeneration; an append changes the node count.
     if (session.surface.contentGeneration !== generation || session.surface.nodes.length !== nodes.length) {
-      throw new HarnessError('summary: history changed during the request; preserving it', 'SUMMARY_HISTORY_CHANGED')
+      throw new HarnessError(`${spec.label}: history changed during the request; preserving it`, `${spec.codePrefix}_HISTORY_CHANGED`)
     }
     const message = createUserMessage({
-      content: [{ type: 'text', text: frameSummary(text) }], source: compactCheckpointSource(compactionId),
+      content: [{ type: 'text', text: spec.frame(text) }], source: compactCheckpointSource(compactionId),
     })
     const logged = session.append('compaction/summary', {
       compactionId, summary, rawOutput, llmStreamCall: true,
-      shadowedRange: { start, end }, shadowedSeqs: body, shadowedTokenCount,
+      shadowedRange: { start, end }, shadowedSeqs: [...body], shadowedTokenCount,
       provider: request.provider, model: request.model, maxTokens: request.maxTokens,
       ...assembler.usage === undefined ? {} : { usage: assembler.usage },
     })

@@ -1,6 +1,6 @@
 # dsh-strata
 
-DeepSeek Harness（dsh）的上下文管理插件，提供全上下文、全文摘要和自主笔记三种模式。
+DeepSeek Harness（dsh）的上下文管理插件，提供全上下文、满窗清空、全文摘要、结构化状态台账、原文归档召回和自主笔记六种模式。
 
 每次运行选择一种上下文模式。默认 `notes`：模型边干活边给自己记笔记；上下文快满时切换到新窗口，再通过笔记和会话历史找回需要的信息。
 
@@ -23,31 +23,39 @@ pnpm exec dsh --profile headless --patch ./full.yml "任务内容"
 | --- | --- | --- |
 | `notes`（默认） | 模型写笔记、查历史并换窗 | 10 个笔记、历史和窗口工具 |
 | `full` | 保留全部历史，达到 `full.stopAtTokens` 时结束；`null` 时由 API 容量限制 | 无，使用宿主的任务工具 |
-| `summary` | 当前全部历史做一次摘要，再用摘要替换历史 | 无，使用宿主的任务工具 |
+| `reset` | 达到 `reset.resetAtTokens` 时清空早期对话，仅保留最近一步纯文本结果衔接 | 无，使用宿主的任务工具 |
+| `summary` | 达到 `summary.compactAtTokens` 时对当前全部历史做一次摘要并替换历史 | 无，使用宿主的任务工具 |
+| `state` | 达到 `state.compactAtTokens` 时将当前历史整理为三栏结构化状态台账并替换历史 | 无，使用宿主的任务工具 |
+| `rag` | 达到 `rag.resetAtTokens` 时按步归档原文并切窗，后续每步在尾部增量附带新命中的历史片段 | 无，使用宿主的任务工具 |
 
 每种模式新建运行与会话；恢复旧会话时沿用原模式。模式切换不会还原旧会话已经被摘要或清掉的上下文。`new_context` 只在 `notes` 模式内换窗，不改变运行模式。
 
-`summary` 使用本插件的白盒压缩，例如：
+### `summary` 与 `state`（模型压缩替换）
+
+`summary` 和 `state` 共用同一套前缀缓存友好的白盒替换流程（[src/compaction/index.ts](src/compaction/index.ts)，默认提示词见 [src/compaction/prompts.ts](src/compaction/prompts.ts)）：
 
 ```yaml
 - id: dsh-strata
   config:
-    mode: summary
+    mode: summary          # 或 state
     summary:
       compactAtTokens: 81920
       maxOutputTokens: null
 ```
 
-在下一次正常模型请求前检查当前历史的 token 数，达到 `summary.compactAtTokens` 后，用当前模型做一次摘要。
-`summary.maxOutputTokens: null` 默认继承宿主本次模型调用的输出预算；也可以单独设定，例如 `4096`。
-触发阈值还受「模型窗口减摘要输出预算」约束；`compactAtTokens: null` 表示只使用这个模型上限。
-思考强度继承同一次模型路由。宿主负责配置模型、思考强度和普通请求的输出预算，插件不再额外隐含一份摘要输出默认值。
+在下一次正常模型请求前检查当前历史的 token 数，达到 `compactAtTokens` 后，用当前模型做一次压缩生成。
+`maxOutputTokens: null` 默认继承宿主本次模型调用的输出预算；也可以单独设定，例如 `4096`。
+触发阈值还受「模型窗口减压缩输出预算」约束；`compactAtTokens: null` 表示只使用这个模型上限。
+思考强度继承同一次模型路由。宿主负责配置模型、思考强度和普通请求的输出预算。
 
-摘要输入包含系统提示和当前全部交互：用户消息、模型输出与思考、工具调用和结果、上一次摘要。只在末尾追加摘要指令，保留原有前缀以利用缓存。成功后只留下系统提示和新摘要，下一条输入照常追加。不选段、不保留近期原文、不创建笔记，也不改变环境状态。
+压缩输入包含系统提示和当前全部交互：用户消息、模型输出与思考、工具调用和结果、上一次摘要或状态台账。只在末尾追加压缩指令，保留原有前缀以利用缓存。成功后只留下系统提示和新的 `<compacted-summary>`（`summary`）或三栏 `<state-memory>`（`state`：活跃待办、逐步动作结果简表、实体与地点观测档案），下一条输入照常追加。提示词可通过 `prompts.summary`、`prompts.state` 覆盖。
 
-流程在 [src/compaction/index.ts](src/compaction/index.ts)，默认提示词在 [src/compaction/prompts.ts](src/compaction/prompts.ts)。提示词要求忠实保留关键观察、结果、进度和不确定性，合并旧摘要，不强制 coding 栏目；可通过 `prompts.summary` 覆盖。
+工具配对不完整、压缩请求失败、内容为空或达到输出上限时，保留原上下文并结束本轮、报告错误，不自动重试。新输入此时尚未追加，调用方需在处理错误后重新提交。原始历史保留在会话日志；`compaction/summary` 记录替换文本、原始输出（含思考）和 usage，`plugin:dsh-strata/summary-request`、`plugin:dsh-strata/summary-response` 额外记录完整请求和返回流。
 
-工具配对不完整、摘要请求失败、内容为空或达到输出上限时，保留原上下文并结束本轮、报告错误，不自动重试。新输入此时尚未追加，调用方需在处理错误后重新提交。原始历史保留在会话日志；`compaction/summary` 记录摘要、原始输出（含思考）和 usage，`plugin:dsh-strata/summary-request`、`plugin:dsh-strata/summary-response` 额外记录完整摘要请求和返回流，失败请求也能检查。
+### `reset` 与 `rag`（零额外调用切窗与尾部增量召回）
+
+- **`reset`**（[src/reset/index.ts](src/reset/index.ts)）：窗口内原样追加；达到 `reset.resetAtTokens` 时写入 `compaction/prune` 并用 `<context-reset>` 替换旧对话，仅提取最近一步的动作与工具纯文本结果放入 `<last-step>`（剥离历史长思考块），不发起额外模型调用。
+- **`rag`**（[src/rag/index.ts](src/rag/index.ts)、[src/rag/bm25.ts](src/rag/bm25.ts)）：达到 `rag.resetAtTokens` 时先把本窗各步整理为自包含原文块（`plugin:dsh-strata/rag-archive`）再切窗；新窗口内每步根据上一轮工具反馈与当前输入做字符二元 + 词级 BM25 检索（自动抑制 ≥80% 高频模板词），将本窗尚未展示过的相关块作为 `<retrieved-history>` 追加在消息末尾（`plugin:dsh-strata/rag-recall`），不改写早期消息前缀，保持 KV 缓存命中。
 
 ## notes 模式的工作方式
 
@@ -98,6 +106,15 @@ notes:
 summary:
   compactAtTokens: 81920
   maxOutputTokens: null
+state:
+  compactAtTokens: 81920
+  maxOutputTokens: null
+rag:
+  resetAtTokens: 81920
+  topK: 8
+  maxRecallTokens: 2048
+reset:
+  resetAtTokens: 81920
 full:
   stopAtTokens: null
 ```
@@ -113,15 +130,21 @@ full:
 | `notes.forceSwitchAtTokens` | 81920 | 即使模型没有主动换窗，也强制切换；`null` 使用模型可用容量 |
 | `summary.compactAtTokens` | 81920 | 用当前全部历史生成摘要并替换历史；`null` 使用模型可用容量 |
 | `summary.maxOutputTokens` | `null` | 摘要调用的输出上限，包含思考；`null` 继承宿主输出预算 |
+| `state.compactAtTokens` | 81920 | 用当前全部历史生成结构化三栏状态台账并替换历史；`null` 使用模型可用容量 |
+| `state.maxOutputTokens` | `null` | 状态台账调用的输出上限，包含思考；`null` 继承宿主输出预算 |
+| `rag.resetAtTokens` | 81920 | 归档当前窗口各步原文并切窗；`null` 使用模型可用容量 |
+| `rag.topK` | 8 | 每步最多候选召回的归档块数（自动过滤本窗已展示块与低相关性噪声） |
+| `rag.maxRecallTokens` | 2048 | 单步 `<retrieved-history>` 块的 token 上限 |
+| `reset.resetAtTokens` | 81920 | 清空早期对话并保留最近一步纯文本衔接；`null` 使用模型可用容量 |
 | `full.stopAtTokens` | `null` | 结束本轮并报告 `FULL_CONTEXT_LIMIT`，保留原文；`null` 不设插件阈值 |
 
 notes 的配置满足 `remindAtTokens <= checkpointAtTokens`；强制切窗阈值为数值时，还需 `checkpointAtTokens < forceSwitchAtTokens`。
 从 checkpoint 到 forceSwitch 之间就是写笔记的空间，不再单独配置缓冲或做减法。
 `get_context_remaining` 返回到强制切窗的剩余量，包含这段空间；关闭 checkpoint 提示不改变窗口容量。
-模型物理窗口还会扣除输出预留，可能让 notes 强制切窗或 summary 压缩更早发生；各模式的阈值不必相同。
+模型物理窗口还会扣除输出预留，可能让各模式切窗或压缩更早发生；各模式的阈值不必相同。
 
 其他设置通常不必改：`notes.maxFileBytes` 默认为 1000000，限制单个笔记的 UTF-8 字节数。
-`prompts.guidance`、`prompts.reminder`、`prompts.fallback` 自定义 notes 提示，`prompts.summary` 自定义摘要提示。
+`prompts.guidance`、`prompts.reminder`、`prompts.fallback` 自定义 notes 提示，`prompts.summary`、`prompts.state` 自定义压缩提示。
 提醒里的 `{n_remaining}` 替换为距强制切窗的剩余 token；`prompts.fallback: null` 只关闭 checkpoint 提示。
 
 旧的 `contextTokens`、`reminderThresholdTokens`、`fallbackBufferTokens`、顶层 `maxFileBytes` 和 `summary.maxTokens` 已移除，使用上面的分组字段。
@@ -136,7 +159,9 @@ agent/pre-step → agent/request → 提交本步输入与当前画面 → 模�
 
 - **notes**：`pre-step` 处理换窗、条目编号和预算提醒；`request` 拿到本次模型路由后，补查模型切换带来的容量变化。
   `new_context` 成功返回后，窗口状态记下换窗请求，下一次 `pre-step` 再替换上下文，因此工具调用与结果会先完整落盘。
-- **summary**：在 `request` 拿到模型路由后压缩已有历史，随后由宿主追加本步输入。实现见 [src/compaction/index.ts](src/compaction/index.ts)。
+- **summary / state**：在 `request` 拿到模型路由后压缩已有历史，随后由宿主追加本步输入。实现见 [src/compaction/index.ts](src/compaction/index.ts)。
+- **rag**：在 `pre-step` 先按需归档切窗，再基于最近工具反馈与本步新输入在消息尾部附加增量 `<retrieved-history>`；`request` 补查路由变更带来的容量缩小。实现见 [src/rag/index.ts](src/rag/index.ts)。
+- **reset**：在 `request` 检查阈值并清空旧历史、保留 `<last-step>` 纯文本衔接。实现见 [src/reset/index.ts](src/reset/index.ts)。
 - **full**：在 `request` 检查可选的停止阈值；不替换上下文。
 
 窗口和笔记状态从 Session 事件推导，原始历史交给宿主查询服务。记忆工具的使用说明由 notes 模式提供；任务提示词由宿主提供。

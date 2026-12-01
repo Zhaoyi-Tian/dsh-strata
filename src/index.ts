@@ -1,7 +1,9 @@
 /** Select one context policy for a run; notes mode retains the original tools and window behavior. */
 import type { Context } from '@deepseek-ai/cordis'
 import { Config, resolveConfig } from './config.js'
-import { registerCompaction } from './compaction/index.js'
+import { registerCompaction, registerState } from './compaction/index.js'
+import { registerReset } from './reset/index.js'
+import { registerRag } from './rag/index.js'
 import { registerWindow } from './window/index.js'
 import { registerNotes } from './notes/index.js'
 import { registerHistory } from './notes/history.js'
@@ -27,6 +29,18 @@ export function apply(ctx: Context, input: ReturnType<typeof Config>): void {
   }
   if (config.mode === 'summary') {
     registerCompaction(ctx, config)
+    return
+  }
+  if (config.mode === 'state') {
+    registerState(ctx, config)
+    return
+  }
+  if (config.mode === 'reset') {
+    registerReset(ctx, config)
+    return
+  }
+  if (config.mode === 'rag') {
+    registerRag(ctx, config)
     return
   }
   registerNotes(ctx, config.notes.maxFileBytes)
