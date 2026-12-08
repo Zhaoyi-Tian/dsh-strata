@@ -6,7 +6,7 @@ import { appendPluginRecord, pluginRecordOf, SessionSeq, type Session, type Sess
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { ResolvedConfig } from '../config.js'
-import { pruneWindowSpan, resolveResetThreshold } from '../reset/index.js'
+import { formatPlainMessage, pruneWindowSpan, resolveResetThreshold } from '../reset/index.js'
 import { requestTokens, textTokens } from '../tokens.js'
 import { searchBm25 } from './bm25.js'
 
@@ -14,8 +14,10 @@ const ARCHIVE_RECORD = 'plugin:dsh-strata/rag-archive'
 const RECALL_RECORD = 'plugin:dsh-strata/rag-recall'
 
 export const RAG_RESET_NOTICE = `<context-reset>
-Earlier conversation history was archived at the context limit; relevant past episodes are surfaced automatically at the tail of each step. Continue the ongoing task from the inputs below (invoke tools as required rather than stopping early).
+Earlier conversation history was archived at the context limit; relevant past episodes are surfaced automatically as read-only reference logs at the tail of each step. Continue the ongoing task from the live inputs below by invoking native tools directly (never write tool calls or task actions as plain text, and do not stop early while the task is still in progress).
 </context-reset>`
+
+const RECALL_PREAMBLE = '(Read-only archived episodes from earlier windows for reference; act on the current live context via native tool calls.)'
 
 const chunkSchema = z.object({
   id: z.number().int().nonnegative(),
@@ -52,7 +54,7 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionStateMap { ragMemory: RagState }
 }
 
-const SYNTHETIC_SOURCES: ReadonlySet<string> = new Set(['context-reset', 'rag-recall'])
+const SYNTHETIC_SOURCES: ReadonlySet<string> = new Set(['context-reset', 'rag-recall', 'retry-notice'])
 const RUNTIME_CONTEXT_HEADER = /^Current runtime context\.[^\n]*\n+/
 const LAST_STEP_BLOCK = /<last-step>\n([\s\S]*?)\n<\/last-step>/
 
@@ -73,8 +75,7 @@ function foldRag(state: RagState, event: SessionEvent): RagState {
 }
 
 function visibleMessageText(message: Message): string {
-  const raw = message.content.flatMap(block => block.type === 'text' ? [block.text]
-    : block.type === 'tool-call' ? [`${block.name}(${block.arguments})`] : []).join('\n').trim()
+  const raw = formatPlainMessage(message)
   return message.role === 'user' && (message.source.kind as string) === 'runtime-context'
     ? raw.replace(RUNTIME_CONTEXT_HEADER, '').trim()
     : raw
@@ -120,8 +121,8 @@ export function extractEpisodes(session: Session, body: readonly SessionSeq[], b
     } else if (event.type === 'assistant/message') {
       const text = visibleMessageText(event.data.message)
       if (text === '') continue
-      if (current === null) current = { startSeq: seq, endSeq: seq, parts: [`> ${text}`], sawUser: false, sawAction: true }
-      else { current.endSeq = seq; current.parts.push(`> ${text}`); current.sawAction = true }
+      if (current === null) current = { startSeq: seq, endSeq: seq, parts: [text], sawUser: false, sawAction: true }
+      else { current.endSeq = seq; current.parts.push(text); current.sawAction = true }
     } else if (event.type === 'tool/result') {
       const text = visibleMessageText(event.data.message)
       if (text === '') continue
@@ -145,7 +146,7 @@ function fitText(ctx: Context, text: string, budget: number): string {
 
 function recallMessage(ids: readonly number[], body: string): UserMessage {
   return createUserMessage({
-    content: [{ type: 'text', text: `<retrieved-history>\n${body}\n</retrieved-history>` }],
+    content: [{ type: 'text', text: `<retrieved-history>\n${RECALL_PREAMBLE}\n\n${body}\n</retrieved-history>` }],
     source: { kind: 'rag-recall', ids },
   })
 }
@@ -196,7 +197,7 @@ export function registerRag(ctx: Context, config: ResolvedConfig): void {
     if (hits.length === 0) return decision
     // Select by relevance within budget, then present in chronological order.
     const selected: { id: number; startSeq: number; formatted: string }[] = []
-    let used = textTokens(ctx, '<retrieved-history>\n\n</retrieved-history>')
+    let used = textTokens(ctx, `<retrieved-history>\n${RECALL_PREAMBLE}\n\n\n</retrieved-history>`)
     for (const hit of hits) {
       const header = hit.startSeq === hit.endSeq ? `[#${hit.startSeq}]` : `[#${hit.startSeq}–#${hit.endSeq}]`
       const remaining = config.rag.maxRecallTokens - used

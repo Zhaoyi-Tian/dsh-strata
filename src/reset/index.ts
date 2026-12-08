@@ -15,12 +15,21 @@ declare module '@deepseek-ai/dsh-llm' {
 }
 
 export const RESET_NOTICE = `<context-reset>
-Earlier conversation history was cleared at the context limit. Continue the ongoing task from the inputs below (invoke tools as required rather than stopping early).
+Earlier conversation history was cleared at the context limit. Continue the ongoing task from the live inputs below by invoking native tools directly (never write tool calls or task actions as plain text, and do not stop early with a text reply while the task is still in progress).
 </context-reset>`
 
-function plainBlocks(message: Message): string {
-  return message.content.flatMap(block => block.type === 'text' ? [block.text]
-    : block.type === 'tool-call' ? [`${block.name}(${block.arguments})`] : []).join('\n').trim()
+export function formatPlainMessage(message: Message, prefixAssistantText = true): string {
+  return message.content.flatMap(block => {
+    if (block.type === 'text') {
+      const trimmed = block.text.trim()
+      if (trimmed === '') return []
+      return [message.role === 'assistant' && prefixAssistantText ? `[assistant] ${trimmed}` : trimmed]
+    }
+    if (block.type === 'tool-call') {
+      return [`[tool-call ${block.name}] ${block.arguments}`]
+    }
+    return []
+  }).join('\n').trim()
 }
 
 /**
@@ -47,11 +56,8 @@ export function extractLastStepText(session: Session, body: readonly SessionSeq[
   const lines: string[] = []
   for (const seq of tailSeqs.reverse()) {
     const ev = session.eventAt(seq)
-    if (ev?.type === 'assistant/message') {
-      const text = plainBlocks(ev.data.message)
-      if (text !== '') lines.push(`> ${text}`)
-    } else if (ev?.type === 'tool/result') {
-      const text = plainBlocks(ev.data.message)
+    if (ev?.type === 'assistant/message' || ev?.type === 'tool/result') {
+      const text = formatPlainMessage(ev.data.message)
       if (text !== '') lines.push(text)
     }
   }

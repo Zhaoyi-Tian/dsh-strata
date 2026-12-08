@@ -116,7 +116,7 @@ describe('white-box summary', () => {
   })
 
   it.each(['error', 'empty', 'max-tokens', 'missing-finish', 'tool-calls'] as const)(
-    'preserves visible history and reports a failed %s summary without retrying', async kind => {
+    'preserves visible history and reports a failed %s summary when retries are disabled', async kind => {
       let response: StreamChunk[]
       if (kind === 'error') response = [{ type: 'finish', reason: { kind: 'error', failure: { code: 'UPSTREAM', message: 'provider unavailable' } } }]
       else if (kind === 'empty') response = textResponse('  ')
@@ -125,7 +125,7 @@ describe('white-box summary', () => {
       else response = textResponse('partial').map(chunk => chunk.type === 'finish' ? { type: 'finish', reason: { kind: 'max-tokens' } } : chunk)
       const { ctx, agent, adapter } = await harness([
         withUsage(textResponse('original answer'), 2000), response,
-      ], { mode: 'summary', summary: { compactAtTokens: 1000 } })
+      ], { mode: 'summary', summary: { compactAtTokens: 1000 }, retry: { maxAttempts: 0 } })
       try {
         await send(agent, 'original task')
         const original = agent.session.deriveMessages()
@@ -140,6 +140,47 @@ describe('white-box summary', () => {
       } finally { await ctx.fiber.dispose() }
     },
   )
+
+  it('recovers compaction from accidental tool calls, preserving cache first and stripping tools on final fallback', async () => {
+    const { ctx, agent, adapter } = await harness([
+      withUsage(toolCallResponse('step1', 'observe', {}), 2000),
+      request => {
+        expect(request.purpose).toBe('compaction')
+        expect(request.tools?.map(tool => tool.name)).toEqual(['observe'])
+        return toolCallResponse('bad1', 'observe', {})
+      },
+      request => {
+        expect(request.purpose).toBe('compaction')
+        // Retry 1 preserves tool definitions for KV-cache reuse and appends the anti-tool notice.
+        expect(request.tools?.map(tool => tool.name)).toEqual(['observe'])
+        expect(requestText(request)).toContain('IMPORTANT RETRY NOTICE')
+        return toolCallResponse('bad2', 'observe', {})
+      },
+      request => {
+        expect(request.purpose).toBe('compaction')
+        // Final retry strips tool definitions so the model cannot emit another tool call.
+        expect(request.tools).toBeUndefined()
+        return textResponse('RECOVERED_SUMMARY')
+      },
+      textResponse('resumed after compaction retry'),
+    ], { mode: 'summary', summary: { compactAtTokens: 1000 }, retry: { maxAttempts: 2, initialDelayMs: 0, maxDelayMs: 0 } })
+    try {
+      ctx.tools.register(defineTool({
+        name: 'observe', description: 'Observe', parameters: {},
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        async execute() { return 'OBSERVED' },
+      }))
+      await send(agent, 'task')
+      expect(adapter.requests).toHaveLength(5)
+      expect(requestText(adapter.requests[4]!)).toContain('RECOVERED_SUMMARY')
+      const retries = agent.session.snapshotEvents().filter(event => event.type === 'plugin:dsh-strata/retry')
+      expect(retries).toHaveLength(2)
+      expect(retries.map(event => event.data)).toMatchObject([
+        { scope: 'compaction', attempt: 1, maxAttempts: 2, code: 'SUMMARY_TOOL_CALL' },
+        { scope: 'compaction', attempt: 2, maxAttempts: 2, code: 'SUMMARY_TOOL_CALL' },
+      ])
+    } finally { await ctx.fiber.dispose() }
+  })
 
   it('rejects unpaired calls before spending a summary request', async () => {
     const { ctx, agent, adapter } = await harness([withUsage(textResponse('answer'), 2000)], { mode: 'summary', summary: { compactAtTokens: 1000 } })

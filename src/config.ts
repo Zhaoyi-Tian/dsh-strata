@@ -35,6 +35,11 @@ export const Config = z.object({
     maxRecallTokens: integer(1).default(2048),
   }).default({}),
   full: z.object({ stopAtTokens: limit() }).default({}),
+  retry: z.object({
+    maxAttempts: integer(0).default(3),
+    initialDelayMs: integer(0).default(500),
+    maxDelayMs: integer(0).default(4000),
+  }).default({}),
   prompts: z.object({
     guidance: z.string().default(GUIDANCE),
     reminder: z.string().default(REMINDER),
@@ -61,6 +66,9 @@ export function resolveConfig({
   if (notes.remindAtTokens > notes.checkpointAtTokens
     || (forceSwitchAtTokens !== null && notes.checkpointAtTokens >= forceSwitchAtTokens)) {
     throw new Error('notes requires remindAtTokens <= checkpointAtTokens < forceSwitchAtTokens')
+  }
+  if (config.retry.initialDelayMs > config.retry.maxDelayMs) {
+    throw new Error('retry requires initialDelayMs <= maxDelayMs')
   }
   return {
     ...config,

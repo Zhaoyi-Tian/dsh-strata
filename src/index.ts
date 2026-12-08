@@ -9,13 +9,15 @@ import { registerNotes } from './notes/index.js'
 import { registerHistory } from './notes/history.js'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { requestTokens } from './tokens.js'
+import { registerRequestRetry, registerTurnContinueGuard, RETRY_RECORD, type RetryConfig, type RetryRecordData, type TurnContinueGuard } from './retry.js'
 
-export { Config, resolveConfig }
+export { Config, resolveConfig, registerTurnContinueGuard, RETRY_RECORD, type RetryConfig, type RetryRecordData, type TurnContinueGuard }
 export const name = 'dsh-strata'
 export const inject = ['tokenMeter', 'llm', 'sessionProjections', 'tools', 'sessions', 'sessionQuery']
 
 export function apply(ctx: Context, input: ReturnType<typeof Config>): void {
   const config = resolveConfig(input)
+  registerRequestRetry(ctx, config.retry)
   if (config.mode === 'full') {
     const limit = config.full.stopAtTokens
     if (limit !== null) ctx.on('agent/request', async ({ agent }, next) => {

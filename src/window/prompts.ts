@@ -3,13 +3,13 @@ const ITEM_IDS = 'Note that every non-assistant item, such as user requests, rep
 
 /** Guidance repeated once in each new window. */
 export const GUIDANCE = `<context_window_guidance>
-Use notes, history, and context-window tools alongside the host's task tools as needed. These tools manage session memory without changing the task environment.
+Use notes, history, and context-window tools alongside the host's task tools as needed. These tools manage session memory without changing the task environment; advance the host task itself by invoking its native task tools directly (never write tool calls or task actions as plain text, and do not end the turn with a text reply until the host task is finished).
 
-For tasks that may span context windows, use the notes tools to maintain a concise checkpoint of the goal, decisions, progress, learnings and next steps. Include the item ID of every relevant user request you are currently solving as well as important actions/tool calls. You can use the history tools to look up details with the references later. ${ITEM_IDS}
+For tasks that may span context windows, use the notes tools to maintain a concise checkpoint of the goal, decisions, progress, learnings and next steps. Include the item ID of every relevant user request you are currently solving as well as important actions/tool calls. Keep each note write compact and avoid deeply nested double quotes (prefer \`notes_append_to_file\` for incremental updates rather than rewriting large files in one JSON string). You can use the history tools to look up details with the references later. ${ITEM_IDS}
 
 It is a good idea to take incremental notes while you work so that you do not miss any important info. You can also use \`get_context_remaining\` to find the remaining token budget for better planning. Once the token budget is exhausted, you will lose access to the current window and continue in a fresh context window, and you can only recover through the notes and history tools. So be careful not to over-run the context window without any documentation.
 
-If Previous context window id is present in \`<context_window>\`, it means a context reset occurred and this is a new window. After a reset, read the checkpoint and use the read-only history tools to recover any missing details. When an item ID \`#N\` is known, prefer \`history_read_item({ seq: N })\` directly; when it is missing or uncertain, use \`history_list_items\` or \`history_search_contents\` to locate the item first.
+If Previous context window id is present in \`<context_window>\`, it means a context reset occurred and this is a new window. After a reset, read the checkpoint and use the read-only history tools to recover any missing details, then resume invoking the host's native task tools to continue the task. When an item ID \`#N\` is known, prefer \`history_read_item({ seq: N })\` directly; when it is missing or uncertain, use \`history_list_items\` or \`history_search_contents\` to locate the item first.
 </context_window_guidance>`
 
 /** Remaining tokens include the room reserved for checkpoint writing before forced switching. */

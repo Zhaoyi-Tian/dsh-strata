@@ -19,7 +19,7 @@ declare module '@deepseek-ai/dsh-session/types' {
 const marker = (seq: number) => `[id: #${seq}]`
 
 /** Snapshots the host replaces as a whole, and this plugin's own window notices. */
-const UNMARKED_SOURCES: ReadonlySet<string> = new Set(['runtime-context', 'context-window'])
+const UNMARKED_SOURCES: ReadonlySet<string> = new Set(['runtime-context', 'context-window', 'retry-notice'])
 
 /** Like Codex's non-assistant items: every user-role message and tool result, except system and unmarked sources. */
 function itemMessage(event: SessionEvent | undefined): Message | undefined {

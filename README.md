@@ -50,7 +50,7 @@ pnpm exec dsh --profile headless --patch ./full.yml "任务内容"
 
 压缩输入包含系统提示和当前全部交互：用户消息、模型输出与思考、工具调用和结果、上一次摘要或状态台账。只在末尾追加压缩指令，保留原有前缀以利用缓存。成功后只留下系统提示和新的 `<compacted-summary>`（`summary`）或三栏 `<state-memory>`（`state`：活跃待办、逐步动作结果简表、实体与地点观测档案），下一条输入照常追加。提示词可通过 `prompts.summary`、`prompts.state` 覆盖。
 
-工具配对不完整、压缩请求失败、内容为空或达到输出上限时，保留原上下文并结束本轮、报告错误，不自动重试。新输入此时尚未追加，调用方需在处理错误后重新提交。原始历史保留在会话日志；`compaction/summary` 记录替换文本、原始输出（含思考）和 usage，`plugin:dsh-strata/summary-request`、`plugin:dsh-strata/summary-response` 额外记录完整请求和返回流。
+工具配对不完整或达到输出上限（`max-tokens`）时，保留原上下文并结束本轮、报告错误。压缩过程中若遇到流式异常、空响应或模型误调工具，统一按 `retry` 配置自动重试（误调工具时先附带禁工具提醒复用前缀缓存重试，末次兜底移除工具定义以确保纯文本输出）；超出 `retry.maxAttempts` 仍失败时保留原上下文并报错。原始历史保留在会话日志；`compaction/summary` 记录替换文本、原始输出（含思考）和 usage，`plugin:dsh-strata/summary-request`、`plugin:dsh-strata/summary-response` 与 `plugin:dsh-strata/retry` 额外记录每次请求、返回流与重试记录。
 
 ### `reset` 与 `rag`（零额外调用切窗与尾部增量召回）
 
@@ -117,6 +117,10 @@ reset:
   resetAtTokens: 81920
 full:
   stopAtTokens: null
+retry:
+  maxAttempts: 3
+  initialDelayMs: 500
+  maxDelayMs: 4000
 ```
 
 所有 `AtTokens` 都是**当前上下文已用 token 数的绝对阈值**，不是剩余量、比例或整局累计费用。
@@ -137,6 +141,8 @@ full:
 | `rag.maxRecallTokens` | 2048 | 单步 `<retrieved-history>` 块的 token 上限 |
 | `reset.resetAtTokens` | 81920 | 清空早期对话并保留最近一步纯文本衔接；`null` 使用模型可用容量 |
 | `full.stopAtTokens` | `null` | 结束本轮并报告 `FULL_CONTEXT_LIMIT`，保留原文；`null` 不设插件阈值 |
+| `retry.maxAttempts` | `3` | 单步或单次压缩的统一重试上限（流式/工具 JSON 异常、压缩误调工具、以及宿主挂载 `registerTurnContinueGuard` 时的中途纯文本漏调工具）；`0` 关闭 |
+| `retry.initialDelayMs` / `maxDelayMs` | `500` / `4000` | 网络、限流或 5xx 重试的指数退避毫秒范围（生成格式与协议纠正类立即重试） |
 
 notes 的配置满足 `remindAtTokens <= checkpointAtTokens`；强制切窗阈值为数值时，还需 `checkpointAtTokens < forceSwitchAtTokens`。
 从 checkpoint 到 forceSwitch 之间就是写笔记的空间，不再单独配置缓冲或做减法。

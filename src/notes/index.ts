@@ -109,7 +109,8 @@ export function registerNotes(ctx: Context, maxFileBytes: number): void {
       description: (append ? 'Append text to notes.' : 'Create or replace notes.')
         + ` The resulting file must fit in ${maxFileBytes} UTF-8 bytes.` + NOTE_SCOPE,
       parameters: { path: PATH, text: { type: 'string', required: true,
-        description: append ? 'Text appended exactly as supplied.' : 'Complete replacement text.' } },
+        description: (append ? 'Concise plain text appended as supplied.' : 'Concise replacement plain text.')
+          + ' Avoid unescaped control characters or oversized single-call dumps.' } },
       output: TEXT_OUTPUT,
       async execute(args, exec) { return save(exec, args.path, args.text, append) },
     }))
